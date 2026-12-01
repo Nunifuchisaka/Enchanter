@@ -551,7 +551,7 @@ test('calendar sync failures are kept, shown in the header and manage tab, and c
   const { context, run } = client();
   let respond;
   context.fetch = async () => respond();
-  run(`syncEntryToGoogle = realSyncEntryToGoogle; boxRenders = 0; renderRunningBox = () => { boxRenders += 1; };
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; boxRenders = 0; renderRunningBox = () => { boxRenders += 1; }; renderGoogleCard = () => {};
     ui.googleStatus = { configured: true, connected: true };
     data.tasks = [{id:'a', title:'<Alpha>', status:'todo'}];
     data.entries = [
@@ -598,4 +598,62 @@ test('calendar sync failures are kept, shown in the header and manage tab, and c
   const disconnectedCard = run('manageGoogleCard()');
   assert.ok(disconnectedCard.includes('data-action="google-connect"'));
   assert.ok(!disconnectedCard.includes('google-retry-sync'));
+});
+
+test('a 409 sync result redraws the manage tab card right away so it no longer says connected', async () => {
+  const { context, run } = client();
+  const card = { outerHTML: '' };
+  context.document.getElementById = (id) => (id === 'google-card' ? card : null);
+  context.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: 'Google未連携です' }) });
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; renderRunningBox = () => {};
+    ui.googleStatus = { configured: true, connected: true };
+    data.entries = [{id:'e1', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:new Date('2020-01-01T11:00').getTime()}];`);
+  card.outerHTML = run('manageGoogleCard()');
+  assert.ok(card.outerHTML.includes('連携済み'));
+  await run('syncEntryToGoogle(data.entries[0])');
+  assert.ok(card.outerHTML.includes('id="google-card"'));
+  assert.ok(!card.outerHTML.includes('連携済み'));
+  assert.ok(card.outerHTML.includes('data-action="google-connect"'));
+  assert.ok(card.outerHTML.includes('同期に失敗した作業記録が1件'));
+});
+
+test('retrying while disconnected keeps the failure list instead of silently dropping it', async () => {
+  const { context, run } = client();
+  let fetches = 0;
+  context.fetch = async () => { fetches += 1; return { ok: true, status: 200, json: async () => ({}) }; };
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; renderRunningBox = () => {}; renderGoogleCard = () => {};
+    ui.googleStatus = { configured: true, connected: false };
+    data.entries = [{id:'e1', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:new Date('2020-01-01T11:00').getTime()}];
+    ui.googleSyncFailures = [{ entryId: 'e1', error: 'Google連携が切れています', at: 0 }, { entryId: 'gone', error: 'x', at: 0 }];`);
+  await run('retryGoogleSync()');
+  assert.equal(fetches, 0);
+  assert.equal(run('ui.googleSyncFailures.length'), 2);
+
+  // 連携中なら送り直し、削除済みの記録は一覧から外す
+  run('ui.googleStatus = { configured: true, connected: true };');
+  await run('retryGoogleSync()');
+  assert.equal(fetches, 1);
+  assert.equal(run('ui.googleSyncFailures.length'), 0);
+});
+
+test('an exception while redrawing after a retry is caught and leaves the sync state intact', async () => {
+  const { context, run, listeners } = client();
+  const logged = [];
+  context.console = { ...console, warn() {}, error: (...args) => logged.push(args) };
+  context.fetch = async () => ({ ok: false, status: 502, json: async () => ({ error: '同期に失敗しました' }) });
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; renderRunningBox = () => {}; renderGoogleCard = () => {};
+    ui.googleStatus = { configured: true, connected: true };
+    data.entries = [{id:'e1', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:new Date('2020-01-01T11:00').getTime()}];
+    ui.googleSyncFailures = [{ entryId: 'e1', error: 'old', at: 0 }];
+    renders = 0; renderAll = () => { renders += 1; if (renders > 1) throw new Error('render failed'); };`);
+  // 1回目はクリック直後の同期的な描画、2回目が再試行後の描画(ここで例外)
+  const element = { dataset: { action: 'google-retry-sync' } };
+  listeners.click({ target: { closest: () => element } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run('renders'), 2);
+  assert.equal(logged.length, 1);
+  assert.match(String(logged[0][1]), /render failed/);
+  assert.equal(run('ui.googleSyncFailures.length'), 1);
+  assert.equal(run('ui.googleSyncFailures[0].error'), '同期に失敗しました(HTTP 502)');
+  assert.equal(run('ui.googleStatus.connected'), true);
 });

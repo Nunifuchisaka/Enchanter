@@ -380,7 +380,10 @@ document.addEventListener('click', (event) => {
       disconnectGoogle();
       return;
     case 'google-retry-sync':
-      retryGoogleSync().then(renderAll);
+      // 同期結果はui.googleSyncFailuresに記録済みなので、描画が例外で止まっても状態は壊れない。例外はログに残して受け止める
+      retryGoogleSync()
+        .finally(renderAll)
+        .catch((error) => console.error('Googleカレンダー同期の再試行後の再描画に失敗しました', error));
       break;
     case 'google-dismiss-sync-failures':
       ui.googleSyncFailures = [];

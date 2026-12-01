@@ -86,12 +86,18 @@ function manageGoogleCard() {
     actionHtml = '<button class="btn" data-action="google-disconnect">連携を解除</button>';
   }
   return `
-    <div class="card">
+    <div class="card" id="google-card">
       <h2>🗓️ Googleカレンダー連携</h2>
       <p>${statusHtml}</p>
       ${actionHtml}
       ${manageGoogleSyncFailuresHtml()}
     </div>`;
+}
+
+// 同期の結果を受けて、管理タブを表示中なら連携カードだけを描き直す(画面全体を描き直すと入力中のフォームを消してしまうため)
+function renderGoogleCard() {
+  const card = document.getElementById('google-card');
+  if (card) card.outerHTML = manageGoogleCard();
 }
 
 // 同期に失敗した作業記録の一覧。連携中なら再試行できる
