@@ -260,19 +260,25 @@ async function syncEntryToGoogle(entry) {
   noteGoogleSyncResult(entry.id, error);
 }
 
-// 同期結果を記録し、失敗の一覧が変わりうるときだけヘッダーを描き直す
+// 同期結果を記録し、失敗の一覧(と409による連携状態)が変わりうるときだけヘッダーと管理タブの連携カードを描き直す
 function noteGoogleSyncResult(entryId, error) {
   const before = ui.googleSyncFailures;
   const rest = before.filter((failure) => failure.entryId !== entryId);
   ui.googleSyncFailures = error ? [...rest, { entryId, error, at: Date.now() }] : rest;
-  if (before.length || ui.googleSyncFailures.length) renderRunningBox();
+  if (before.length || ui.googleSyncFailures.length) {
+    renderRunningBox();
+    renderGoogleCard();
+  }
 }
 
-// 同期に失敗した作業記録をまとめて送り直す(削除済み・計測中に戻った記録は一覧から外す)
+// 同期に失敗した作業記録をまとめて送り直す(削除済み・計測中に戻った記録は一覧から外す)。
+// 一覧は先に消さず、各記録の結果でnoteGoogleSyncResultが更新する。未連携なら送れないので一覧はそのまま残す
 async function retryGoogleSync() {
+  if (!ui.googleStatus.connected) return;
   const entries = ui.googleSyncFailures.map((failure) => entryById(failure.entryId));
-  ui.googleSyncFailures = [];
-  await Promise.all(entries.filter((entry) => entry && entry.end !== null).map(syncEntryToGoogle));
+  const retryable = entries.filter((entry) => entry && entry.end !== null);
+  ui.googleSyncFailures = ui.googleSyncFailures.filter((failure) => retryable.some((entry) => entry.id === failure.entryId));
+  await Promise.all(retryable.map(syncEntryToGoogle));
 }
 
 async function connectGoogle() {
