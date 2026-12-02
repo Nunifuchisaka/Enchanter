@@ -833,6 +833,16 @@ test('image candidates: marks, a single pick, moving and removing', () => {
   assert.equal(run('data.tasks[0].pickedImageId'), null);
 });
 
+test('image candidates accept only http(s) URLs even though task links also accept local files', () => {
+  const { run } = client();
+  run(`data.tasks = [{id:'t', title:'T', status:'todo', links:[{url:'file:///D:/a.png', title:'ローカル'}, {url:'https://example.com/b.png', title:'B'}]}];`);
+  // 資料リンクのローカル画像は比較ボードの取り込み候補に出さない(サーバーのsanitizeImagesが捨てるため)
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(linkImageCandidates(taskById('t')).map((link) => link.url))`)), ['https://example.com/b.png']);
+  assert.equal(run(`addTaskImages(taskById('t'), [{url:'file:///D:/a.png'}, {url:'D:\\c.png'}]).length`), 0);
+  assert.equal(run(`imageSrc({ url: 'file:///D:/a.png' })`), null);
+  assert.equal(run(`imageSrc({ url: 'https://example.com/b.png' })`), 'https://example.com/b.png');
+});
+
 test('todo rows and the compare board render escaped candidates, and the board opens from the hash', () => {
   const { run } = client();
   run(`data.tasks = [{id:'t', title:'<b>サムネ</b>', status:'todo', links:[{url:'https://example.com/c.webp?x=1', title:'C案'}, {url:'https://example.com/doc', title:null}],

@@ -136,10 +136,10 @@ function isImageDrag(dataTransfer) {
 function droppedImageUrl(dataTransfer) {
   const html = dataTransfer.getData('text/html') || '';
   const match = /<img\b[^>]*\bsrc=["']([^"']+)["']/i.exec(html);
-  const src = match ? safeLinkUrl(match[1].replace(/&amp;/g, '&')) : null;
+  const src = match ? safeImageUrl(match[1].replace(/&amp;/g, '&')) : null;
   if (src) return src;
   const uri = (dataTransfer.getData('text/uri-list') || '').split(/\r?\n/).find((line) => line && !line.startsWith('#'));
-  return uri && IMAGE_URL_RE.test(uri) ? safeLinkUrl(uri) : null;
+  return uri && IMAGE_URL_RE.test(uri) ? safeImageUrl(uri) : null;
 }
 
 function clearDropHighlight() {
