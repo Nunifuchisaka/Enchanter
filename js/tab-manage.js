@@ -75,9 +75,14 @@ function manageGoogleCard() {
   const status = ui.googleStatus;
   let statusHtml;
   let actionHtml;
+  let noteHtml = '';
   if (!status.configured) {
     statusHtml = '<span class="sub">data/google-credentials.json が未設定です</span>';
     actionHtml = '';
+  } else if (!status.connected && status.expired) {
+    statusHtml = '<span class="sub">連携が切れました(Googleの承認の期限切れ)。もう一度「連携する」を押してください。</span>';
+    noteHtml = '<p class="sub">OAuth同意画面の公開ステータスが「テスト」のままだと、承認は7日で切れます。Google Cloud コンソールで「本番環境」に切り替えると切れなくなります。</p>';
+    actionHtml = '<button class="btn btn-primary" data-action="google-connect">連携する</button>';
   } else if (!status.connected) {
     statusHtml = '<span class="sub">未連携</span>';
     actionHtml = '<button class="btn btn-primary" data-action="google-connect">連携する</button>';
@@ -89,6 +94,7 @@ function manageGoogleCard() {
     <div class="card" id="google-card">
       <h2>🗓️ Googleカレンダー連携</h2>
       <p>${statusHtml}</p>
+      ${noteHtml}
       ${actionHtml}
       ${manageGoogleSyncFailuresHtml()}
     </div>`;

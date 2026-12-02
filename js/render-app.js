@@ -111,10 +111,17 @@ function renderRunningBox() {
 
 // Googleカレンダーへの同期に失敗した記録があるときだけ出す小さな警告。押すと管理タブ(詳細・再試行)へ
 function googleSyncWarningHtml() {
+  const parts = [];
   const failures = ui.googleSyncFailures;
-  if (!failures.length) return '';
-  const latest = failures[failures.length - 1];
-  return `<button class="sync-warning" data-action="tab" data-tab="manage" title="${esc(`${fmtTime(latest.at)} ${latest.error}`)}">⚠ カレンダー同期失敗 ${failures.length}件</button>`;
+  if (failures.length) {
+    const latest = failures[failures.length - 1];
+    parts.push(`<button class="sync-warning" data-action="tab" data-tab="manage" title="${esc(`${fmtTime(latest.at)} ${latest.error}`)}">⚠ カレンダー同期失敗 ${failures.length}件</button>`);
+  }
+  // Googleの承認が期限切れ(テスト公開の7日失効など)で連携が切れた状態
+  if (ui.googleStatus.configured && ui.googleStatus.expired && !ui.googleStatus.connected) {
+    parts.push('<button class="sync-warning" data-action="tab" data-tab="manage" title="Googleの承認の期限が切れました。管理タブから連携し直してください">⚠ カレンダー連携切れ</button>');
+  }
+  return parts.join('');
 }
 
 function runningPillHtml(entry) {

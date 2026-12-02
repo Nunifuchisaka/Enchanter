@@ -140,7 +140,7 @@ node cli.js img <id> pick 2                        # 2番の候補を採用
 | GET | `/api/data` | 全データを取得(`X-Data-Revision`ヘッダーにリビジョン) |
 | PUT | `/api/data` | 全データを保存(`If-Match`のリビジョンが古ければ409) |
 | GET | `/api/data/revision` | 現在のリビジョンを取得(画面が外部の変更を検出するため) |
-| GET | `/api/google/status` | Google連携の設定・接続状態を取得 |
+| GET | `/api/google/status` | Google連携の設定・接続状態を取得(`expired`は承認の期限切れで連携が切れているかどうか) |
 | GET | `/api/google/auth-url` | Google OAuth認可URLを取得 |
 | GET | `/oauth/callback` | Google OAuthのリダイレクト先(認可コード→トークン交換) |
 | POST | `/api/google/disconnect` | Google連携を解除 |
@@ -188,7 +188,8 @@ node cli.js img <id> pick 2                        # 2番の候補を採用
 
 1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作成(または既存のものを利用)
 2. 「APIとサービス」→「ライブラリ」から **Google Calendar API** を有効化
-3. 「APIとサービス」→「OAuth同意画面」を設定(個人利用なら「テスト」モードで自分のGoogleアカウントをテストユーザーに追加すればOK)
+3. 「APIとサービス」→「OAuth同意画面」を設定。自分のGoogleアカウントを「テストユーザー」に追加したうえで、公開ステータスを **「本番環境」** に切り替える(個人利用なので審査は不要)。連携時に「確認されていないアプリ」の警告が出たら「詳細」→「移動」で進める。
+   - 公開ステータスが「テスト」のままだと、承認は7日ごとに切れ、連携が切れると画面に「カレンダー連携切れ」が出ます。管理タブから連携し直せば戻ります
 4. 「認証情報」→「認証情報を作成」→「OAuthクライアントID」で、アプリケーションの種類に **「デスクトップ アプリ」** を選択して作成
 5. 発行された「クライアントID」「クライアントシークレット」を `data/google-credentials.json` に次の形式で保存:
 
