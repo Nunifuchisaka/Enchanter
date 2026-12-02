@@ -657,3 +657,43 @@ test('an exception while redrawing after a retry is caught and leaves the sync s
   assert.equal(run('ui.googleSyncFailures[0].error'), '同期に失敗しました(HTTP 502)');
   assert.equal(run('ui.googleStatus.connected'), true);
 });
+
+test('an expired Google authorization shows a reconnect warning in the header until reconnected', () => {
+  const { run } = client();
+  run('ui.googleSyncFailures = []; ui.googleStatus = { configured: true, connected: false, expired: true };');
+  assert.ok(run('googleSyncWarningHtml()').includes('カレンダー連携切れ'));
+  run('ui.googleStatus = { configured: true, connected: false, expired: false };');
+  assert.ok(!run('googleSyncWarningHtml()').includes('カレンダー連携切れ'));
+});
+
+test('the manage card explains an expired authorization and how to stop it from expiring', () => {
+  const { run } = client();
+  run('ui.googleStatus = { configured: true, connected: false, expired: true };');
+  const card = run('manageGoogleCard()');
+  assert.ok(card.includes('期限切れ'));
+  assert.ok(card.includes('本番環境'));
+  assert.ok(card.includes('data-action="google-connect"'));
+});
+
+test('google status reports expired only while the marker exists and no token is stored', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  const port = await freePort();
+  fs.writeFileSync(path.join(dir, 'google-credentials.json'), JSON.stringify({ client_id: 'x', client_secret: 'y' }));
+  fs.writeFileSync(path.join(dir, 'google-token-expired.json'), JSON.stringify({ expiredAt: Date.now() }));
+  const child = spawn(process.execPath, [path.join(root, 'server.js')], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dir },
+    stdio: 'ignore',
+  });
+  try {
+    await waitForServer(port);
+    const status = async () => JSON.parse((await httpRequest(port, { method: 'GET', path: '/api/google/status' })).body);
+    assert.equal((await status()).expired, true);
+    const disconnect = await httpRequest(port, { method: 'POST', path: '/api/google/disconnect', headers: { 'X-Requested-With': 'enchanter' } });
+    assert.equal(disconnect.status, 204);
+    assert.equal((await status()).expired, false);
+    assert.equal(fs.existsSync(path.join(dir, 'google-token-expired.json')), false);
+  } finally {
+    child.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

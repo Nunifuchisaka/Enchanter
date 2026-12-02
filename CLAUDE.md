@@ -75,7 +75,7 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 ### その他
 
 - `js/state.js`の`migrateFromLocalStorage`は旧localStorage版からの一回限りの移行。サーバー側が空のときだけ動く。利用者がいないか確認せずに削除しない
-- Googleカレンダー連携は任意機能で、Googleとの通信はすべて`server.js`(`fetch`でREST APIを直接呼ぶ)。認証情報は`data/google-credentials.json`/`google-token.json`、作業記録とイベントの対応は`google-sync-map.json`。クライアントは作業記録の`end`が確定するたびに`syncEntryToGoogle()`でfire-and-forget同期する。認証情報が無ければ`ui.googleStatus.configured`が`false`になり、どこでも不活性
+- Googleカレンダー連携は任意機能で、Googleとの通信はすべて`server.js`(`fetch`でREST APIを直接呼ぶ)。認証情報は`data/google-credentials.json`/`google-token.json`、作業記録とイベントの対応は`google-sync-map.json`。承認の期限切れ(400/401で更新が拒否された)は`google-token-expired.json`に記録し、再連携・解除で消す。クライアントは作業記録の`end`が確定するたびに`syncEntryToGoogle()`でfire-and-forget同期する。認証情報が無ければ`ui.googleStatus.configured`が`false`になり、どこでも不活性
 
 ## Claude Codeの運用指示
 

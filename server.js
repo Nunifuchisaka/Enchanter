@@ -215,6 +215,8 @@ function handleGetImage(file, res) {
 const GOOGLE_CREDENTIALS_FILE = path.join(DATA_DIR, 'google-credentials.json');
 const GOOGLE_TOKEN_FILE = path.join(DATA_DIR, 'google-token.json');
 const GOOGLE_SYNC_MAP_FILE = path.join(DATA_DIR, 'google-sync-map.json');
+// Googleが更新を拒否して連携が切れたときに残す記録(画面で「連携切れ」を出すため)。連携し直し・解除で消す
+const GOOGLE_TOKEN_EXPIRED_FILE = path.join(DATA_DIR, 'google-token-expired.json');
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_EVENTS_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
@@ -238,6 +240,16 @@ function getGoogleToken() {
 // 連携トークンを削除する(既に無い場合は何もしない)
 function deleteGoogleToken() {
   try { fs.unlinkSync(GOOGLE_TOKEN_FILE); } catch { /* 既に未連携なら無視 */ }
+}
+
+// 連携が切れた記録を消す(連携し直し・解除のとき。既に無ければ何もしない)
+function clearGoogleTokenExpired() {
+  try { fs.unlinkSync(GOOGLE_TOKEN_EXPIRED_FILE); } catch { /* 記録が無ければ無視 */ }
+}
+
+// トークンが無く、失効の記録が残っている(利用者に連携し直しを促す状態)
+function isGoogleTokenExpired() {
+  return !getGoogleToken() && fs.existsSync(GOOGLE_TOKEN_EXPIRED_FILE);
 }
 
 // Googleのトークンエンドポイントへ POST する。失敗時は label 付きのエラーを投げる
@@ -278,6 +290,7 @@ async function getValidAccessToken() {
     console.error('Googleアクセストークンの更新に失敗しました', error);
     if (error.status !== 400 && error.status !== 401) throw error;
     deleteGoogleToken();
+    writeJsonAtomic(GOOGLE_TOKEN_EXPIRED_FILE, { expiredAt: Date.now() });
     return null;
   }
 }
@@ -345,6 +358,7 @@ async function handleOAuthCallback(url, res) {
       refresh_token: tokenResponse.refresh_token || (existing && existing.refresh_token),
       expiry: Date.now() + tokenResponse.expires_in * 1000,
     });
+    clearGoogleTokenExpired();
     redirect(res, '/?google=connected');
   } catch (error) {
     console.error('Google OAuth トークン取得に失敗しました', error);
@@ -361,7 +375,7 @@ async function handleSyncEntry(payload, res) {
   try {
     const accessToken = await getValidAccessToken();
     if (!accessToken) {
-      sendJson(res, 409, { error: 'Google未連携です' });
+      sendJson(res, 409, { error: 'Google未連携です', expired: isGoogleTokenExpired() });
       return;
     }
     const eventId = await upsertCalendarEvent(accessToken, { entryId, title, project, start, end });
@@ -373,7 +387,8 @@ async function handleSyncEntry(payload, res) {
 }
 
 function handleGoogleStatus(res) {
-  sendJson(res, 200, { configured: !!getGoogleCredentials(), connected: !!getGoogleToken() });
+  const token = getGoogleToken();
+  sendJson(res, 200, { configured: !!getGoogleCredentials(), connected: !!token, expired: !token && fs.existsSync(GOOGLE_TOKEN_EXPIRED_FILE) });
 }
 
 function handleGoogleAuthUrl(res) {
@@ -397,6 +412,7 @@ function handleGoogleAuthUrl(res) {
 
 function handleGoogleDisconnect(res) {
   deleteGoogleToken();
+  clearGoogleTokenExpired();
   sendNoContent(res);
 }
 

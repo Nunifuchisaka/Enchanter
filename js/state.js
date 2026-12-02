@@ -31,7 +31,7 @@ const ui = {
   editingClient: null,
   editingProject: null,
   editingCategory: null,
-  googleStatus: { configured: false, connected: false },
+  googleStatus: { configured: false, connected: false, expired: false },
   // Googleカレンダーへの同期に失敗した作業記録 [{ entryId, error, at }](ページを開いている間のみ。成功・再試行で消える)
   googleSyncFailures: [],
   // 画像候補の比較ボード(js/image-compare.js)。開いているタスクのid・拡大表示中の候補のid
@@ -247,7 +247,8 @@ async function syncEntryToGoogle(entry) {
     });
     if (response.status === 409) {
       // サーバー側でトークンが失効・削除された。このままだと以後の同期が黙って止まるので連携し直しを促す
-      ui.googleStatus = { ...ui.googleStatus, connected: false };
+      const body = await response.json().catch(() => ({}));
+      ui.googleStatus = { ...ui.googleStatus, connected: false, expired: !!body.expired };
       error = 'Google連携が切れています。管理タブから連携し直してください';
     } else if (!response.ok) {
       const body = await response.json().catch(() => ({}));
