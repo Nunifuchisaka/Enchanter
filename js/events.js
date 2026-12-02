@@ -11,15 +11,269 @@ function clearInsertMarkers() {
   });
 }
 
+/* ----- 画像候補の比較ボード ----- */
+
+// 比較ボードのクリック操作。falseを返したら再描画しない
+function handleCompareClick(action, id, element) {
+  const task = taskById(ui.compareTaskId);
+  switch (action) {
+    case 'compare-open':
+      openCompare(id);
+      return true;
+    case 'compare-close':
+      closeCompare();
+      return true;
+  }
+  if (!task) return false;
+  switch (action) {
+    case 'compare-focus':
+      ui.compareFocusId = imageById(task, id) ? id : null;
+      ui.compareActualSize = false;
+      break;
+    case 'compare-unfocus':
+      ui.compareFocusId = null;
+      break;
+    case 'compare-step':
+      stepCompareFocus(task, Number(element.dataset.delta));
+      break;
+    case 'compare-actual':
+      ui.compareActualSize = !ui.compareActualSize;
+      break;
+    case 'compare-filter':
+      if (!COMPARE_FILTERS.includes(element.dataset.value)) return false;
+      ui.compareFilter = element.dataset.value;
+      break;
+    case 'compare-bg':
+      if (!COMPARE_BACKGROUNDS[element.dataset.value]) return false;
+      comparePrefs.bg = element.dataset.value;
+      storeComparePrefs();
+      break;
+    case 'compare-complete':
+      if (!pickedImage(task)) return false;
+      setTaskStatus(task, 'done');
+      closeCompare();
+      save();
+      break;
+    case 'image-mark':
+      if (!toggleImageMark(task, id, element.dataset.mark)) return false;
+      save();
+      break;
+    case 'image-pick':
+      if (!togglePickImage(task, id)) return false;
+      save();
+      break;
+    case 'image-move':
+      if (!moveTaskImage(task, id, Number(element.dataset.delta))) return false;
+      save();
+      break;
+    case 'image-delete':
+      if (armedDeleteImageId !== id) {
+        armedDeleteImageId = id;
+        break;
+      }
+      armedDeleteImageId = null;
+      if (removeTaskImage(task, id)) save();
+      break;
+    case 'image-from-links':
+      if (!addTaskImages(task, linkImageCandidates(task).map((link) => ({ url: link.url, label: link.title }))).length) return false;
+      save();
+      break;
+    default:
+      return false;
+  }
+  return true;
+}
+
+// 比較ボードを開いている間のキー操作。trueを返したら他のショートカットは処理しない
+function handleCompareKey(event, isTextInput) {
+  const task = taskById(ui.compareTaskId);
+  if (!task) return false;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    // 入力中ならまず入力欄を抜ける(changeで保存される)。描き直して入力途中の内容を消さない
+    if (isTextInput) event.target.blur();
+    else if (ui.compareFocusId) ui.compareFocusId = null;
+    else closeCompare();
+    if (!isTextInput) renderAll();
+    return true;
+  }
+  if (isTextInput || event.ctrlKey || event.metaKey || event.altKey) return true;
+  const key = event.key.toLowerCase();
+  const images = taskImages(task);
+  if (/^[1-9]$/.test(key)) {
+    const image = images[Number(key) - 1];
+    if (image) {
+      ui.compareFocusId = image.id;
+      ui.compareActualSize = false;
+      renderAll();
+    }
+    return true;
+  }
+  if (!ui.compareFocusId) return true;
+  const actions = {
+    arrowleft: () => stepCompareFocus(task, -1),
+    arrowright: () => stepCompareFocus(task, 1),
+    g: () => toggleImageMark(task, ui.compareFocusId, 'good') && save(),
+    x: () => toggleImageMark(task, ui.compareFocusId, 'out') && save(),
+    p: () => togglePickImage(task, ui.compareFocusId) && save(),
+    z: () => { ui.compareActualSize = !ui.compareActualSize; },
+  };
+  if (!actions[key]) return true;
+  event.preventDefault();
+  actions[key]();
+  renderAll();
+  return true;
+}
+
+// ドラッグ中のものが画像として取り込めるか(ファイル、または他のページからドラッグした画像・URL)
+function isImageDrag(dataTransfer) {
+  const types = dataTransfer ? [...dataTransfer.types] : [];
+  return types.includes('Files') || types.includes('text/uri-list');
+}
+
+// 他のページからドラッグした画像のURL。<img>のsrcを優先し、リンクは画像を指すものだけを受け付ける
+// (資料リンクのチップなどをうっかり落としても、画像でないページを候補にしない)
+function droppedImageUrl(dataTransfer) {
+  const html = dataTransfer.getData('text/html') || '';
+  const match = /<img\b[^>]*\bsrc=["']([^"']+)["']/i.exec(html);
+  const src = match ? safeImageUrl(match[1].replace(/&amp;/g, '&')) : null;
+  if (src) return src;
+  const uri = (dataTransfer.getData('text/uri-list') || '').split(/\r?\n/).find((line) => line && !line.startsWith('#'));
+  return uri && IMAGE_URL_RE.test(uri) ? safeImageUrl(uri) : null;
+}
+
+function clearDropHighlight() {
+  document.querySelectorAll('.image-drop-over').forEach((element) => element.classList.remove('image-drop-over'));
+}
+
+document.addEventListener('dragover', (event) => {
+  if (!isImageDrag(event.dataTransfer)) return;
+  const zone = event.target.closest ? event.target.closest('[data-image-drop]') : null;
+  // 比較ボードを開いている間は、取りこぼしたドロップでブラウザが画像のページへ移らないようにする
+  if (!zone && !ui.compareTaskId) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = zone ? 'copy' : 'none';
+  if (zone && !zone.classList.contains('image-drop-over')) {
+    clearDropHighlight();
+    zone.classList.add('image-drop-over');
+  }
+});
+
+document.addEventListener('dragleave', (event) => {
+  const zone = event.target.closest ? event.target.closest('[data-image-drop]') : null;
+  if (zone && !zone.contains(event.relatedTarget)) zone.classList.remove('image-drop-over');
+});
+
+document.addEventListener('drop', (event) => {
+  if (!isImageDrag(event.dataTransfer)) return;
+  const zone = event.target.closest ? event.target.closest('[data-image-drop]') : null;
+  if (!zone && !ui.compareTaskId) return;
+  event.preventDefault();
+  clearDropHighlight();
+  if (!zone) return;
+  const files = event.dataTransfer.files;
+  if (files && files.length) {
+    addImageFilesToTask(zone.dataset.id, files);
+    return;
+  }
+  const url = droppedImageUrl(event.dataTransfer);
+  if (!url || !addImageUrlToTask(zone.dataset.id, url)) return;
+  openCompare(zone.dataset.id, ui.compareTaskId === zone.dataset.id ? ui.compareFocusId : null);
+  renderAll();
+});
+
+// 比較ボードを開いている間は、スクリーンショットなどの画像の貼り付けで候補を追加する
+document.addEventListener('paste', (event) => {
+  if (!ui.compareTaskId || !event.clipboardData) return;
+  const files = [...(event.clipboardData.files || [])].filter((file) => /^image\//.test(file.type));
+  if (files.length) {
+    event.preventDefault();
+    addImageFilesToTask(ui.compareTaskId, files);
+    return;
+  }
+  if (event.target.matches && event.target.matches('input, textarea')) return;
+  const text = event.clipboardData.getData('text') || '';
+  if (!/^\s*https?:\/\//i.test(text)) return;
+  event.preventDefault();
+  if (addImageUrlToTask(ui.compareTaskId, text)) renderAll();
+});
+
+// 比較ボードの大きさスライダーは、動かしている間も描き直さずに幅だけ変える
+document.addEventListener('input', (event) => {
+  const element = event.target.closest ? event.target.closest('[data-action-input]') : null;
+  if (!element || element.dataset.actionInput !== 'compare-size') return;
+  comparePrefs.size = clampCompareSize(element.value);
+  storeComparePrefs();
+  document.querySelectorAll('.compare-grid').forEach((grid) => grid.style.setProperty('--compare-size', `${comparePrefs.size}px`));
+  document.querySelectorAll('.compare-size-value').forEach((output) => { output.textContent = `${comparePrefs.size}px`; });
+});
+
+// Todoの分類エリアのドラッグ中に付けた挿入位置の目印を外す
+function clearTodoGroupMarkers() {
+  document.querySelectorAll('.todo-group-insert-before, .todo-column-insert-end, .todo-column.drop-target').forEach((element) => {
+    element.classList.remove('todo-group-insert-before', 'todo-column-insert-end', 'drop-target');
+  });
+}
+
+// ポインター位置の列と、その列で直前に入れる分類エリアを求める(nullなら列の末尾)
+// 列の外(列の間の隙間や、短い列の下の余白)で離しても、最も近い列に入れる
+function todoGroupDropPosition(clientX, clientY, draggedKey) {
+  const area = document.querySelector('.todo-columns');
+  if (!area) return null;
+  const areaRect = area.getBoundingClientRect();
+  if (clientY < areaRect.top - 80 || clientY > areaRect.bottom + 200 ||
+    clientX < areaRect.left - 80 || clientX > areaRect.right + 80) return null;
+  const distanceTo = (rect) => Math.hypot(
+    Math.max(rect.left - clientX, 0, clientX - rect.right),
+    Math.max(rect.top - clientY, 0, clientY - rect.bottom),
+  );
+  const column = [...area.querySelectorAll('.todo-column')].reduce((best, item) => {
+    const distance = distanceTo(item.getBoundingClientRect());
+    return !best || distance < best.distance ? { item, distance } : best;
+  }, null)?.item || null;
+  if (!column) return null;
+  const before = [...column.querySelectorAll(':scope > .task-group')]
+    .filter((group) => group.dataset.groupKey !== draggedKey)
+    .find((group) => {
+      const rect = group.getBoundingClientRect();
+      return clientY < rect.top + rect.height / 2;
+    }) || null;
+  return { column, before };
+}
+
+// 分類エリアを動かして保存し、操作したつまみにフォーカスを戻す
+function commitTodoGroupMove(key, columnIndex, beforeKey) {
+  if (!moveTodoGroup(key, columnIndex, beforeKey)) return;
+  save();
+  renderAll();
+  const handle = document.querySelector(`.group-drag-handle[data-key="${key}"]`);
+  if (handle) handle.focus({ preventScroll: true });
+}
+
 document.addEventListener('click', (event) => {
   const element = event.target.closest('[data-action]');
   // 削除の確認状態は、そのゴミ箱以外のどこかをクリックしたら解除する
   if (armedDeleteTaskId && !(element && element.dataset.action === 'del-task' && element.dataset.id === armedDeleteTaskId)) {
     disarmTaskDelete();
   }
+  // 画像候補の削除の確認状態も、同じボタン以外のクリックで解除する
+  if (armedDeleteImageId && !(element && element.dataset.action === 'image-delete' && element.dataset.id === armedDeleteImageId)) {
+    armedDeleteImageId = null;
+    if (!element) renderAll();
+  }
   if (!element) return;
   const action = element.dataset.action;
   const id = element.dataset.id;
+  if (action.startsWith('compare-') || action.startsWith('image-')) {
+    // 比較ボードの「決めて完了」も、他の完了操作と同じく祝福演出を出す(起点は再描画で消える前に取る)
+    const completeOrigin = action === 'compare-complete' ? centerOf(element) : null;
+    const wasDone = taskById(id)?.status === 'done';
+    if (handleCompareClick(action, id, element) !== false) {
+      renderAll();
+      if (action === 'compare-complete' && !wasDone && taskById(id)?.status === 'done') celebrate('complete', completeOrigin);
+    }
+    return;
+  }
   let celebration = null;
 
   switch (action) {
@@ -41,6 +295,11 @@ document.addEventListener('click', (event) => {
       }
       return;
     }
+    case 'open-local-file':
+      // ブラウザはhttpのページからfile:を開けないので、サーバーに既定のアプリで開いてもらう
+      event.preventDefault();
+      openLocalFile(element.getAttribute('href'));
+      return;
     case 'dismiss-inbox-notice':
       ui.inboxNotice = '';
       break;
@@ -59,6 +318,10 @@ document.addEventListener('click', (event) => {
       ui.tab = element.dataset.tab;
       clearEditing();
       break;
+    case 'reset-todo-layout':
+      data.todoLayout = null;
+      save();
+      break;
     case 'clear-todo-filters':
       ui.todoSearch = '';
       ui.todoFilterClient = '';
@@ -73,6 +336,11 @@ document.addEventListener('click', (event) => {
     case 'start-timer': {
       const origin = centerOf(element);
       if (startTimer(id)) celebrate('start', origin);
+      return;
+    }
+    case 'start-timer-from-last': {
+      const origin = centerOf(element);
+      if (startTimerFromLastEnd(id)) celebrate('start', origin);
       return;
     }
     case 'stop-timer': {
@@ -157,6 +425,15 @@ document.addEventListener('click', (event) => {
     case 'google-disconnect':
       disconnectGoogle();
       return;
+    case 'google-retry-sync':
+      // 同期結果はui.googleSyncFailuresに記録済みなので、描画が例外で止まっても状態は壊れない。例外はログに残して受け止める
+      retryGoogleSync()
+        .finally(renderAll)
+        .catch((error) => console.error('Googleカレンダー同期の再試行後の再描画に失敗しました', error));
+      break;
+    case 'google-dismiss-sync-failures':
+      ui.googleSyncFailures = [];
+      break;
     case 'export-report-csv':
       exportReportCsv();
       return;
@@ -266,6 +543,22 @@ document.addEventListener('change', (event) => {
       ui.activeFilterId = filter ? filter.id : null;
       break;
     }
+    case 'image-label':
+    case 'image-note': {
+      // 入力欄を描き直すとTabで移った先のフォーカスが外れるので、保存だけして再描画しない
+      const image = imageById(taskById(ui.compareTaskId), element.dataset.id);
+      if (!image) return;
+      const value = element.value.trim();
+      image[element.dataset.actionChange === 'image-label' ? 'label' : 'note'] = value || null;
+      save();
+      return;
+    }
+    case 'image-files': {
+      const files = [...(element.files || [])];
+      element.value = '';
+      if (files.length) addImageFilesToTask(element.dataset.id, files); // 保存・再描画はaddImageFilesToTask側で行う
+      return;
+    }
     case 'import-backup': {
       const file = element.files && element.files[0];
       element.value = '';
@@ -336,6 +629,13 @@ document.addEventListener('submit', (event) => {
   let celebration = null;
 
   switch (form.dataset.actionSubmit) {
+    case 'image-url': {
+      if (!addImageUrlToTask(id, formData.get('url'))) {
+        alert('http(s)で始まる画像のURLを入力してください(すでに追加済みのURLは追加しません)');
+        return;
+      }
+      break;
+    }
     case 'stop-at': {
       const entry = entryById(id);
       if (!entry || entry.end !== null) return;
@@ -527,14 +827,31 @@ document.addEventListener('submit', (event) => {
       return;
   }
   save();
-  renderAll();
+  // 同期は描画より先に始める(stopTimerと同じ順)。描画が例外で止まってもカレンダーへの反映は巻き添えにしない
   if (syncEntry) syncEntryToGoogle(syncEntry);
+  renderAll();
   if (celebration) celebrate(celebration.kind, celebration.origin, celebration.detail);
 });
 
 document.addEventListener('pointerdown', (event) => {
   const element = event.target.closest('[data-action-pointer]');
   if (!element || event.button !== 0) return;
+  if (element.dataset.actionPointer === 'todo-group-drag') {
+    const group = element.closest('.task-group');
+    if (!group) return;
+    event.preventDefault();
+    todoGroupDrag = {
+      element: group,
+      handle: element,
+      pointerId: event.pointerId,
+      key: element.dataset.key,
+      startX: event.clientX,
+      startY: event.clientY,
+      started: false,
+    };
+    element.setPointerCapture(event.pointerId);
+    return;
+  }
   if (element.dataset.actionPointer === 'kanban-drag') {
     // ボタンや入力欄から始まった操作はドラッグにしない
     if (event.target.closest('button, a, input, select, textarea')) return;
@@ -575,6 +892,26 @@ document.addEventListener('pointerdown', (event) => {
 });
 
 document.addEventListener('pointermove', (event) => {
+  if (todoGroupDrag && event.pointerId === todoGroupDrag.pointerId) {
+    const dx = event.clientX - todoGroupDrag.startX;
+    const dy = event.clientY - todoGroupDrag.startY;
+    if (!todoGroupDrag.started && Math.hypot(dx, dy) > 4) {
+      todoGroupDrag.started = true;
+      todoGroupDrag.element.classList.add('dragging');
+      document.querySelector('.todo-columns')?.classList.add('todo-columns-dragging');
+    }
+    if (todoGroupDrag.started) {
+      todoGroupDrag.element.style.transform = `translate(${dx}px, ${dy}px)`;
+      clearTodoGroupMarkers();
+      const position = todoGroupDropPosition(event.clientX, event.clientY, todoGroupDrag.key);
+      if (position) {
+        position.column.classList.add('drop-target');
+        if (position.before) position.before.classList.add('todo-group-insert-before');
+        else position.column.classList.add('todo-column-insert-end');
+      }
+    }
+    return;
+  }
   if (kanbanDrag && event.pointerId === kanbanDrag.pointerId) {
     const dx = event.clientX - kanbanDrag.startX;
     const dy = event.clientY - kanbanDrag.startY;
@@ -644,6 +981,21 @@ function finishGanttDrag(event, commit) {
   renderAll();
 }
 
+// 分類エリアのドラッグを終える。列の上で離したときだけ配置を保存する
+function finishTodoGroupDrag(event, commit) {
+  if (!todoGroupDrag || event.pointerId !== todoGroupDrag.pointerId) return;
+  const drag = todoGroupDrag;
+  const position = commit && drag.started ? todoGroupDropPosition(event.clientX, event.clientY, drag.key) : null;
+  clearTodoGroupMarkers();
+  todoGroupDrag = null;
+  drag.element.classList.remove('dragging');
+  drag.element.style.transform = '';
+  document.querySelector('.todo-columns')?.classList.remove('todo-columns-dragging');
+  if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
+  if (!position) return;
+  commitTodoGroupMove(drag.key, Number(position.column.dataset.layoutColumn), position.before ? position.before.dataset.groupKey : null);
+}
+
 // カンバンのドラッグを終える。列の上で離したときだけ、ステータスと並び順を更新する
 function finishKanbanDrag(event, commit) {
   if (!kanbanDrag || event.pointerId !== kanbanDrag.pointerId) return;
@@ -668,8 +1020,16 @@ function finishKanbanDrag(event, commit) {
   if (!wasDone && task.status === 'done') celebrate('complete', { x: event.clientX, y: event.clientY });
 }
 
-document.addEventListener('pointerup', (event) => { finishKanbanDrag(event, true); finishGanttDrag(event, true); });
-document.addEventListener('pointercancel', (event) => { finishKanbanDrag(event, false); finishGanttDrag(event, false); });
+document.addEventListener('pointerup', (event) => {
+  finishTodoGroupDrag(event, true);
+  finishKanbanDrag(event, true);
+  finishGanttDrag(event, true);
+});
+document.addEventListener('pointercancel', (event) => {
+  finishTodoGroupDrag(event, false);
+  finishKanbanDrag(event, false);
+  finishGanttDrag(event, false);
+});
 
 // 戻る/進むやハッシュの手入力に追従する(renderAll内のreplaceStateでは発火しない)
 window.addEventListener('hashchange', () => {
@@ -691,6 +1051,22 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     const input = target.querySelector('input[type="file"]');
     if (input) input.click();
+    return;
+  }
+  if (ui.compareTaskId && handleCompareKey(event, isTextInput)) return;
+  // 分類エリアのつまみ: Alt+↑↓で列内の順番、Alt+←→で隣の列へ移動する
+  const groupHandle = target.closest ? target.closest('.group-drag-handle') : null;
+  if (groupHandle && event.altKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    event.preventDefault();
+    const key = groupHandle.dataset.key;
+    const layout = normalizeTodoLayout(data.todoLayout);
+    const columnIndex = layout.findIndex((column) => column.includes(key));
+    const column = layout[columnIndex];
+    const index = column.indexOf(key);
+    if (event.key === 'ArrowUp' && index > 0) commitTodoGroupMove(key, columnIndex, column[index - 1]);
+    if (event.key === 'ArrowDown' && index < column.length - 1) commitTodoGroupMove(key, columnIndex, column[index + 2] || null);
+    const nextColumn = columnIndex + (event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0);
+    if (nextColumn !== columnIndex && layout[nextColumn]) commitTodoGroupMove(key, nextColumn, layout[nextColumn][index] || null);
     return;
   }
   const kanbanCardTarget = target.closest ? target.closest('.kanban-card') : null;

@@ -75,9 +75,14 @@ function manageGoogleCard() {
   const status = ui.googleStatus;
   let statusHtml;
   let actionHtml;
+  let noteHtml = '';
   if (!status.configured) {
     statusHtml = '<span class="sub">data/google-credentials.json が未設定です</span>';
     actionHtml = '';
+  } else if (!status.connected && status.expired) {
+    statusHtml = '<span class="sub">連携が切れました(Googleの承認の期限切れ)。もう一度「連携する」を押してください。</span>';
+    noteHtml = '<p class="sub">OAuth同意画面の公開ステータスが「テスト」のままだと、承認は7日で切れます。Google Cloud コンソールで「本番環境」に切り替えると切れなくなります。</p>';
+    actionHtml = '<button class="btn btn-primary" data-action="google-connect">連携する</button>';
   } else if (!status.connected) {
     statusHtml = '<span class="sub">未連携</span>';
     actionHtml = '<button class="btn btn-primary" data-action="google-connect">連携する</button>';
@@ -86,11 +91,38 @@ function manageGoogleCard() {
     actionHtml = '<button class="btn" data-action="google-disconnect">連携を解除</button>';
   }
   return `
-    <div class="card">
+    <div class="card" id="google-card">
       <h2>🗓️ Googleカレンダー連携</h2>
       <p>${statusHtml}</p>
+      ${noteHtml}
       ${actionHtml}
+      ${manageGoogleSyncFailuresHtml()}
     </div>`;
+}
+
+// 同期の結果を受けて、管理タブを表示中なら連携カードだけを描き直す(画面全体を描き直すと入力中のフォームを消してしまうため)
+function renderGoogleCard() {
+  const card = document.getElementById('google-card');
+  if (card) card.outerHTML = manageGoogleCard();
+}
+
+// 同期に失敗した作業記録の一覧。連携中なら再試行できる
+function manageGoogleSyncFailuresHtml() {
+  const failures = ui.googleSyncFailures;
+  if (!failures.length) return '';
+  const items = failures.map((failure) => {
+    const entry = entryById(failure.entryId);
+    const task = entry ? taskById(entry.taskId) : null;
+    const label = entry ? `${task ? task.title : '(削除済みタスク)'} ${fmtTime(entry.start)}〜${entry.end === null ? '' : fmtTime(entry.end)}` : '(削除済みの記録)';
+    return `<li>${esc(label)} <span class="sub">${esc(failure.error)}</span></li>`;
+  }).join('');
+  return `
+      <div class="sync-failures" role="alert">
+        <p>⚠ カレンダーへの同期に失敗した作業記録が${failures.length}件あります</p>
+        <ul>${items}</ul>
+        ${ui.googleStatus.connected ? '<button class="btn" data-action="google-retry-sync">再試行</button>' : ''}
+        <button class="btn btn-quiet" data-action="google-dismiss-sync-failures">通知を消す</button>
+      </div>`;
 }
 
 function manageBackupCard() {

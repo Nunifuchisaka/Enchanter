@@ -19,6 +19,13 @@ const MONTH_RE = /^\d{4}-\d{2}$/;
 const REPEAT_VALUES = new Set(['daily', 'weekly', 'monthly']);
 const TASK_STATUSES = new Set(['todo', 'in_progress', 'waiting_review', 'done']);
 const FILTER_LEVELS = ['', '0', '1', '2', '3'];
+// 画像候補のファイル名(サーバーが採番する32桁の16進数+拡張子)。パストラバーサルを防ぐため形式を固定する
+const IMAGE_FILE_RE = /^[0-9a-f]{32}\.(?:png|jpg|gif|webp|avif)$/;
+const IMAGE_FILE_GLOBAL_RE = /[0-9a-f]{32}\.(?:png|jpg|gif|webp|avif)/g;
+const IMAGE_MARKS = new Set(['good', 'out']);
+const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif' };
+// 画像候補の名前・メモの最大文字数(データファイルが際限なく膨らまないように)
+const IMAGE_TEXT_MAX = 2000;
 
 // ---- データの検証(読み込み時・保存時の両方で必ず通す) ----
 
@@ -50,24 +57,98 @@ function sanitizeTags(tags) {
   return sanitized;
 }
 
-// 資料リンクは[{ url, title }]。urlはhref属性に入るのでhttp/httpsのみ許可する(javascript:等を防ぐ)
+// 資料リンクのURLを正規化して返す。使えないものはnull(js/domain.jsのsafeLinkUrlと同じ規則・同じ結果にすること)。
+// urlはhref属性に入るのでhttp/httpsとローカルファイル(file:)だけを許可する(javascript:等を防ぐ)。
+// Windowsの絶対パスとfile:のURLはfile:///D:/a/b.mp4の形(url.pathToFileURL相当。ドライブ名は大文字。[ ] ~ はエンコードしない)にそろえる
+function safeLinkUrl(value) {
+  const text = String(value ?? '').trim();
+  if (!text || /[\u0000-\u001f\u007f]/.test(text)) return null;
+  if (/^[A-Za-z]:[\\/]/.test(text)) return localPathToFileUrl(text.replace(/\\/g, '/'));
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.protocol === 'http:' || url.protocol === 'https:') return url.href;
+  // ホスト付き(UNC)・クエリ・フラグメント付き・区切り文字をエンコードしたものは受け付けない
+  if (url.protocol !== 'file:' || url.host || url.search || url.hash || /%2f|%5c/i.test(url.pathname)) return null;
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    return null;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(pathname)) return null;
+  return localPathToFileUrl(/^\/[A-Za-z]:\//.test(pathname) ? pathname.slice(1) : pathname);
+}
+
+// 区切りが/のローカルパス(D:/a/b.mp4 または /home/a.mp4)をfile URLにする。
+// ブラウザのURLはドライブ名を大文字にするがNodeはしないので、ここで大文字にそろえる
+function localPathToFileUrl(slashPath) {
+  const escaped = slashPath.replace(/^\/+/, '').replace(/^[a-z](?=:)/, (drive) => drive.toUpperCase()).replace(/%/g, '%25').replace(/#/g, '%23').replace(/\?/g, '%3F');
+  try {
+    const url = new URL(`file:///${escaped}`);
+    return url.host || url.search || url.hash ? null : url.href;
+  } catch {
+    return null;
+  }
+}
+
+// 資料リンクは[{ url, title }]。urlはsafeLinkUrlで正規化し、使えないものは捨てる
 function sanitizeLinks(links) {
   if (!Array.isArray(links)) return [];
   const seen = new Set();
   const sanitized = [];
   for (const link of links) {
     if (!link || typeof link.url !== 'string') continue;
-    let url;
-    try {
-      url = new URL(link.url.trim());
-    } catch {
-      continue;
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
-    if (seen.has(url.href)) continue;
-    seen.add(url.href);
+    const url = safeLinkUrl(link.url);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
     const title = typeof link.title === 'string' && link.title.trim() ? link.title.trim() : null;
-    sanitized.push({ url: url.href, title });
+    sanitized.push({ url, title });
+  }
+  return sanitized;
+}
+
+// http/httpsのURLだけを正規化して返す。それ以外はnull
+function safeHttpUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function optionalText(value) {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, IMAGE_TEXT_MAX) : null;
+}
+
+// 画像候補は[{ id, file, url, label, note, mark, addedAt }]。fileはサーバーに保存した画像のファイル名、
+// urlは外部画像。どちらもsrc属性に入るので、fileは形式を固定し、urlはhttp/httpsだけを許可する
+function sanitizeImages(images) {
+  if (!Array.isArray(images)) return [];
+  const seenIds = new Set();
+  const sanitized = [];
+  for (const image of images) {
+    if (!image || typeof image !== 'object') continue;
+    const file = typeof image.file === 'string' && IMAGE_FILE_RE.test(image.file) ? image.file : null;
+    const url = file ? null : safeHttpUrl(image.url);
+    if (!file && !url) continue;
+    let id = ensureId(image.id);
+    if (seenIds.has(id)) id = crypto.randomUUID();
+    seenIds.add(id);
+    sanitized.push({
+      id,
+      file,
+      url,
+      label: optionalText(image.label),
+      note: optionalText(image.note),
+      mark: IMAGE_MARKS.has(image.mark) ? image.mark : null,
+      addedAt: Number.isFinite(image.addedAt) ? image.addedAt : Date.now(),
+    });
   }
   return sanitized;
 }
@@ -91,6 +172,7 @@ function sanitizeTask(task) {
   const rest = { ...task };
   delete rest.done; // 旧フィールド(done)は保存先から除去する
   const status = sanitizeStatus(task);
+  const images = sanitizeImages(task.images);
   return {
     ...rest,
     status,
@@ -111,6 +193,9 @@ function sanitizeTask(task) {
     tags: sanitizeTags(task.tags),
     links: sanitizeLinks(task.links),
     subtasks: sanitizeSubtasks(task.subtasks),
+    images,
+    // 採用した候補は実在する候補のidだけを残す
+    pickedImageId: images.some((image) => image.id === task.pickedImageId) ? task.pickedImageId : null,
   };
 }
 
@@ -145,6 +230,19 @@ function sanitizeFilters(filters) {
     }));
 }
 
+// Todoタブの分類エリアの配置(2列×分類キー)。既知のキーだけを1回ずつ残し、形が違えばnull(既定の配置)にする
+const TODO_GROUP_KEYS = new Set(['today', 'limited', 'upcoming', 'recurring']);
+function sanitizeTodoLayout(layout) {
+  if (!Array.isArray(layout) || layout.length !== 2) return null;
+  const seen = new Set();
+  const columns = layout.map((column) => (Array.isArray(column) ? column : []).filter((key) => {
+    if (!TODO_GROUP_KEYS.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }));
+  return seen.size ? columns : null;
+}
+
 function sanitizeData(raw) {
   return {
     clients: raw.clients || [],
@@ -153,6 +251,7 @@ function sanitizeData(raw) {
     tasks: (raw.tasks || []).map(sanitizeTask),
     entries: raw.entries || [],
     filters: sanitizeFilters(raw.filters),
+    todoLayout: sanitizeTodoLayout(raw.todoLayout),
   };
 }
 
@@ -233,7 +332,76 @@ function createStore(dataDir) {
     return revisionOf(text);
   }
 
-  return { dataDir, dataFile, readData, readDataWithRevision, currentRevision, writeData };
+  // ---- 画像候補のファイル(data/images/) ----
+  const imagesDir = path.join(dataDir, 'images');
+
+  // 中身から形式を判定して保存し、ファイル名を返す。対応していない形式(SVGなど)はnull
+  function saveImage(buffer) {
+    const ext = detectImageType(buffer);
+    if (!ext) return null;
+    fs.mkdirSync(imagesDir, { recursive: true });
+    const file = `${crypto.randomBytes(16).toString('hex')}.${ext}`;
+    writeTextAtomic(path.join(imagesDir, file), buffer);
+    return file;
+  }
+
+  // ファイル名の形式を確かめてからパスを返す(不正ならnull)
+  function imagePath(file) {
+    return typeof file === 'string' && IMAGE_FILE_RE.test(file) ? path.join(imagesDir, file) : null;
+  }
+
+  // データにも日次バックアップにも出てこない画像を消す。保存前のアップロード直後の画像を
+  // 消さないよう、一定時間より古いものだけを対象にする。消した件数を返す
+  function removeUnusedImages(minAgeMs = 24 * 60 * 60 * 1000) {
+    let files;
+    try {
+      files = fs.readdirSync(imagesDir).filter((file) => IMAGE_FILE_RE.test(file));
+    } catch {
+      return 0;
+    }
+    if (!files.length) return 0;
+    const used = new Set();
+    const collect = (file) => {
+      try {
+        for (const match of fs.readFileSync(file, 'utf8').matchAll(IMAGE_FILE_GLOBAL_RE)) used.add(match[0]);
+      } catch { /* 読めないファイルは参照なしとして扱う */ }
+    };
+    collect(dataFile);
+    const backupDir = path.join(dataDir, 'backups');
+    try {
+      fs.readdirSync(backupDir).filter((file) => file.endsWith('.json')).forEach((file) => collect(path.join(backupDir, file)));
+    } catch { /* バックアップがまだ無い */ }
+    const threshold = Date.now() - minAgeMs;
+    let removed = 0;
+    for (const file of files) {
+      if (used.has(file)) continue;
+      const full = path.join(imagesDir, file);
+      try {
+        if (fs.statSync(full).mtimeMs > threshold) continue;
+        fs.unlinkSync(full);
+        removed += 1;
+      } catch { /* 消せなければ次回に回す */ }
+    }
+    return removed;
+  }
+
+  return {
+    dataDir, dataFile, readData, readDataWithRevision, currentRevision, writeData,
+    imagesDir, saveImage, imagePath, removeUnusedImages,
+  };
 }
 
-module.exports = { createStore, sanitizeData, readJsonSafe, writeJsonAtomic };
+// 先頭のバイト列から画像の形式(拡張子)を判定する。表示できる形式だけを受け付け、
+// SVG(スクリプトを含められる)やHTMLを画像として保存・配信しない
+function detectImageType(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  const ascii = (start, end) => buffer.toString('latin1', start, end);
+  if (buffer[0] === 0x89 && ascii(1, 4) === 'PNG') return 'png';
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpg';
+  if (ascii(0, 4) === 'GIF8') return 'gif';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp';
+  if (ascii(4, 8) === 'ftyp' && ['avif', 'avis'].includes(ascii(8, 12))) return 'avif';
+  return null;
+}
+
+module.exports = { createStore, sanitizeData, safeLinkUrl, readJsonSafe, writeJsonAtomic, detectImageType, IMAGE_FILE_RE, IMAGE_TYPES };

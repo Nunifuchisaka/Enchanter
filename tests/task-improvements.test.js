@@ -34,7 +34,7 @@ function client() {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
     vm.runInContext(file === 'js/main.js' ? source.replace(/init\(\);\s*$/, '') : source, context, { filename: file });
   }
-  vm.runInContext('globalThis.realSave = save; save = () => {}; renderAll = () => {}; syncEntryToGoogle = () => {}; celebrate = () => {};', context);
+  vm.runInContext('globalThis.realSave = save; realSyncEntryToGoogle = syncEntryToGoogle; save = () => {}; renderAll = () => {}; syncEntryToGoogle = () => {}; celebrate = () => {};', context);
   return { context, listeners, run: (code) => vm.runInContext(code, context) };
 }
 
@@ -50,8 +50,48 @@ test('search includes completed tasks, notes and normalized tags; today appears 
   run("ui.todoSearch = '';");
   const html = run('renderTodo()');
   assert.equal((html.match(/title="タスク名を変更" aria-label="Today task/g) || []).length, 1);
-  assert.ok(html.indexOf('Today task') < html.indexOf('todo-column">', html.indexOf('Today task')));
+  assert.ok(html.indexOf('Today task') < html.indexOf('data-layout-column="1"'));
   assert.ok(html.includes('Future task'));
+});
+
+test('todo group layout can be rearranged by key, saved and reset', () => {
+  const { run, listeners } = client();
+  const order = (html) => [...html.matchAll(/data-group-key="([a-z]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(order(run('renderTodo()')), ['today', 'limited', 'upcoming', 'recurring']);
+  assert.ok(!run('renderTodo()').includes('reset-todo-layout'));
+
+  // 同じ列の中で前へ、別の列の末尾へ、別の列の先頭へ
+  assert.equal(run("moveTodoGroup('limited', 0, 'today')"), true);
+  assert.equal(run("moveTodoGroup('today', 1, null)"), true);
+  assert.equal(run("moveTodoGroup('recurring', 0, 'limited')"), true);
+  assert.equal(run('JSON.stringify(data.todoLayout)'), JSON.stringify([['recurring', 'limited'], ['upcoming', 'today']]));
+  // 位置が変わらない移動は保存しない
+  assert.equal(run("moveTodoGroup('today', 1, null)"), false);
+  assert.equal(run("moveTodoGroup('nope', 0, null)"), false);
+
+  // 片方の列を空にすると、ドロップ先の案内を出す
+  run("moveTodoGroup('upcoming', 0, null); moveTodoGroup('today', 0, null);");
+  const html = run('renderTodo()');
+  assert.deepEqual(order(html), ['recurring', 'limited', 'upcoming', 'today']);
+  assert.ok(html.includes('todo-column todo-column-empty" data-layout-column="1"'));
+  assert.ok(html.includes('reset-todo-layout'));
+
+  const element = { dataset: { action: 'reset-todo-layout' } };
+  listeners.click({ target: { closest: () => element } });
+  assert.equal(run('data.todoLayout'), null);
+  assert.deepEqual(order(run('renderTodo()')), ['today', 'limited', 'upcoming', 'recurring']);
+});
+
+test('normalizeTodoLayout and sanitizeData repair broken layouts', () => {
+  const { run } = client();
+  assert.equal(run("JSON.stringify(normalizeTodoLayout([['recurring', 'bogus', 'recurring'], 'x', ['today']]))"),
+    JSON.stringify([['recurring', 'today', 'limited'], ['upcoming']]));
+  assert.equal(run('JSON.stringify(normalizeTodoLayout(null))'), JSON.stringify([['today', 'limited'], ['upcoming', 'recurring']]));
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  assert.deepEqual(sanitizeData({ todoLayout: [['upcoming', 'evil"<'], ['today', 'upcoming']] }).todoLayout, [['upcoming'], ['today']]);
+  assert.equal(sanitizeData({ todoLayout: 'x' }).todoLayout, null);
+  assert.equal(sanitizeData({ todoLayout: [[], [], []] }).todoLayout, null);
+  assert.equal(sanitizeData({}).todoLayout, null);
 });
 
 test('undo restores task and entries without reverting unrelated edits', () => {
@@ -113,7 +153,7 @@ test('daily backups retain original data and sanitize today/search fields', () =
 });
 
 function loadServerModule(dir) {
-  const context = vm.createContext({ require, console, Buffer, __dirname:root, process:{env:{DATA_DIR:dir}} });
+  const context = vm.createContext({ require, console, Buffer, URL, __dirname:root, process:{env:{DATA_DIR:dir}} });
   const source = fs.readFileSync(path.join(root, 'server.js'), 'utf8').replace(/server\.listen\(PORT, HOST,[\s\S]*$/, '');
   vm.runInContext(source, context);
   return { context, run: (code) => vm.runInContext(code, context) };
@@ -389,17 +429,6 @@ test('pasted checklist lines become separate subtasks', () => {
   assert.equal(run("taskById('t').subtasks.length"), 2);
 });
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
 test('inbox endpoints list sanitized files and move them only with the CSRF header', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-inbox-'));
   const inbox = path.join(dir, 'imports');
@@ -609,4 +638,486 @@ test('sanitizeData keeps only http(s) links with normalized titles', () => {
     { url: 'http://b.example.com/a%22b', title: null },
   ]);
   assert.deepEqual(sanitizeData({ tasks: [{ id: 'b' }] }).tasks[0].links, []);
+});
+
+const LOCAL_LINK_SAMPLES = [
+  'D:\\YouTube\\zundamon-video\\kaihen\\talk-intro\\talk-intro.mp4',
+  'D:/a b/日本語 #1?&+,=%.mp4',
+  'd:\\x\\..\\y.png',
+  'file:///D:/a%20b/c.mp4',
+  'file:///D:/a b/日本.mp4',
+  'file://localhost/D:/a.mp4',
+  'https://example.com/a b',
+];
+
+test('sanitizeData accepts Windows paths and file URLs as normalized file URLs and rejects the rest', () => {
+  const { sanitizeData, safeLinkUrl } = require(path.join(root, 'store.js'));
+  const { pathToFileURL } = require('node:url');
+  const task = sanitizeData({ tasks: [{ id: 'a', links: [
+    { url: 'D:\\YouTube\\zundamon-video\\kaihen\\talk-intro\\talk-intro.mp4', title: '動画' },
+    { url: 'D:/YouTube/zundamon-video/kaihen/talk-intro/talk-intro.mp4', title: '重複' },
+    { url: 'file:///D:/%E5%8B%95%E7%94%BB/a%20b.mp4' },
+    { url: 'file://server/share/a.mp4' },
+    { url: 'file:///D:/a%2Fb.mp4' },
+    { url: 'file:///D:/a.mp4#x' },
+    { url: 'D:relative.mp4' },
+    { url: 'javascript:alert(1)' },
+    { url: 'D:\\a\u0000b.mp4' },
+    { url: 'e:\\小文字\\x.mp4' },
+    { url: 'file:///e:/%E5%B0%8F%E6%96%87%E5%AD%97/x.mp4' },
+  ] }] }).tasks[0];
+  // ドライブ名はブラウザのURLと同じく大文字にそろえる
+  assert.deepEqual(task.links, [
+    { url: 'file:///D:/YouTube/zundamon-video/kaihen/talk-intro/talk-intro.mp4', title: '動画' },
+    { url: 'file:///D:/%E5%8B%95%E7%94%BB/a%20b.mp4', title: null },
+    { url: 'file:///E:/%E5%B0%8F%E6%96%87%E5%AD%97/x.mp4', title: null },
+  ]);
+  // 空白・日本語・#・?・%などはurl.pathToFileURLと同じ形になる([ ] ^ ~ はNodeだけがエンコードするので対象外)
+  for (const sample of ['D:\\a b\\日本語 #1?&+,=%.mp4', 'D:\\YouTube\\talk-intro.mp4', 'C:\\Users\\x\\(1){3}.png']) {
+    assert.equal(safeLinkUrl(sample), pathToFileURL(sample, { windows: true }).href, sample);
+  }
+  const { run } = client();
+  for (const sample of LOCAL_LINK_SAMPLES) {
+    const once = safeLinkUrl(sample);
+    assert.equal(safeLinkUrl(once), once, sample);
+    // 画面(js/domain.js)とサーバー(store.js)で結果が一致する
+    assert.equal(run(`safeLinkUrl(${JSON.stringify(sample)})`), once, sample);
+  }
+});
+
+test('local file links: parsed from the form, shown as Windows paths, opened through the server', async () => {
+  const { context, listeners, run } = client();
+  const links = run(`parseLinks(${JSON.stringify('イントロ D:\\YouTube\\talk intro\\talk-intro.mp4\nD:/動画/a.mp4 https://example.com/x\n"E:\\引用 符\\b.srt"')})`);
+  assert.deepEqual(JSON.parse(JSON.stringify(links)), [
+    { url: 'file:///D:/YouTube/talk%20intro/talk-intro.mp4', title: 'イントロ' },
+    { url: 'https://example.com/x', title: null },
+    { url: 'file:///D:/%E5%8B%95%E7%94%BB/a.mp4', title: null },
+    { url: 'file:///E:/%E5%BC%95%E7%94%A8%20%E7%AC%A6/b.srt', title: null },
+  ]);
+  run(`data.tasks = [{id:'t', title:'T', status:'todo', links:${JSON.stringify(links)}}];`);
+  const text = run('linksToText(data.tasks[0].links)');
+  assert.ok(text.startsWith('イントロ D:\\YouTube\\talk intro\\talk-intro.mp4\n'));
+  assert.deepEqual(JSON.parse(JSON.stringify(run(`parseLinks(${JSON.stringify(text)})`))), JSON.parse(JSON.stringify(links)));
+  const html = run('renderTodo()');
+  assert.ok(html.includes('href="file:///D:/YouTube/talk%20intro/talk-intro.mp4" data-action="open-local-file" title="D:\\YouTube\\talk intro\\talk-intro.mp4">🔗 イントロ</a>'));
+  assert.ok(html.includes('title="D:\\動画\\a.mp4">🔗 a.mp4</a>'));
+  assert.ok(html.includes('href="https://example.com/x" target="_blank" rel="noopener noreferrer"'));
+
+  const requests = [];
+  context.fetch = async (url, options) => { requests.push({ url, options }); return { ok: true }; };
+  let prevented = false;
+  const element = { dataset: { action: 'open-local-file' }, getAttribute: (name) => (name === 'href' ? links[0].url : null) };
+  listeners.click({ target: { closest: () => element }, preventDefault: () => { prevented = true; } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(prevented);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/api/open-local');
+  assert.equal(requests[0].options.method, 'POST');
+  assert.equal(requests[0].options.headers['X-Requested-With'], 'enchanter');
+  assert.deepEqual(JSON.parse(requests[0].options.body), { url: links[0].url });
+
+  const alerts = [];
+  context.alert = (message) => alerts.push(message);
+  context.fetch = async () => ({ ok: false, json: async () => ({ error: 'この種類のファイルは開けません: a.exe' }) });
+  listeners.click({ target: { closest: () => element }, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(alerts, ['この種類のファイルは開けません: a.exe']);
+});
+
+test('POST /api/open-local opens only registered files with allowed extensions that exist', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  const { pathToFileURL } = require('node:url');
+  const { run } = loadServerModule(dir);
+  const server = run('server');
+  try {
+    const video = path.join(dir, '動画 1.mp4');
+    const program = path.join(dir, 'tool.exe');
+    const folder = path.join(dir, 'folder.mp4');
+    fs.writeFileSync(video, '');
+    fs.writeFileSync(program, '');
+    fs.mkdirSync(folder);
+    const unregistered = path.join(dir, 'other.mp4');
+    fs.writeFileSync(unregistered, '');
+    const linkOf = (file) => ({ url: pathToFileURL(file).href });
+    run(`writeData(${JSON.stringify({ tasks: [{ id: 't', links: [linkOf(video), linkOf(program), linkOf(folder), linkOf(path.join(dir, 'missing.mp4'))] }] })})`);
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8')).tasks[0].links.map((link) => link.url);
+    assert.equal(stored.length, 4);
+    run('globalThis.opened = []; openWithDefaultApp = (file) => opened.push(file);');
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const headers = { 'X-Requested-With': 'enchanter', 'Content-Type': 'application/json' };
+    const open = (url, extra = {}) => httpRequest(port, { method: 'POST', path: '/api/open-local', headers: { ...headers, ...extra }, body: JSON.stringify({ url }) });
+
+    assert.equal((await httpRequest(port, { method: 'POST', path: '/api/open-local', body: JSON.stringify({ url: stored[0] }) })).status, 400);
+    assert.equal((await httpRequest(port, { method: 'GET', path: '/api/open-local' })).status, 405);
+    assert.equal((await open(pathToFileURL(unregistered).href)).status, 403);
+    assert.equal((await open('https://example.com/')).status, 400);
+    assert.equal((await open(stored[1])).status, 403);
+    assert.equal((await open(stored[2])).status, 404);
+    assert.equal((await open(stored[3])).status, 404);
+    // 上限を超えた本文は413を返して接続を切る(応答より先に切断が届くこともある)
+    const oversized = await new Promise((resolve) => {
+      const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/api/open-local', headers, agent: false }, (res) => {
+        res.on('error', () => {});
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', (error) => resolve(error.code));
+      req.end('x'.repeat(run('MAX_OPEN_LOCAL_BODY') + 1));
+    });
+    assert.ok(oversized === 413 || oversized === 'ECONNRESET' || oversized === 'EPIPE', String(oversized));
+    assert.deepEqual(JSON.parse(JSON.stringify(run('opened'))), []);
+
+    assert.equal((await open(stored[0])).status, 204);
+    assert.deepEqual(JSON.parse(JSON.stringify(run('opened'))), [fs.realpathSync(video)]);
+    // 表記の違うURL(エンコードなし・ドライブ名が小文字)でも、正規化して登録済みのリンクと照合する
+    const otherSpelling = decodeURI(stored[0]).replace(/^file:\/\/\/([A-Z]):/, (_, drive) => `file:///${drive.toLowerCase()}:`);
+    assert.notEqual(otherSpelling, stored[0]);
+    assert.equal((await open(otherSpelling)).status, 204);
+    assert.equal(run('opened.length'), 2);
+    assert.equal(run("isOpenableLocalFile('C:\\\\a.exe:x.mp4')"), false);
+    assert.equal(run("isOpenableLocalFile('C:\\\\a\\\\b.MP4')"), true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ---------- 画像候補の比較 ---------- */
+
+const IMG_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png';
+const IMG_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg';
+
+test('sanitizeData keeps image candidates with a stored file or http(s) URL and a valid pick', () => {
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  const task = sanitizeData({ tasks: [{ id: 't', images: [
+    { id: 'a', file: IMG_A, url: 'https://ignored.example.com/a.png', label: '  A案 ', mark: 'good', addedAt: 5 },
+    { id: 'b', url: 'https://example.com/b.png', mark: 'bogus', note: ' ' },
+    { id: 'c', file: '../server.js' },
+    { id: 'd', url: 'javascript:alert(1)' },
+    { id: 'a', file: IMG_B },
+    null,
+  ], pickedImageId: 'c' }] }).tasks[0];
+  assert.deepEqual(task.images.slice(0, 2).map(({ addedAt, ...image }) => image), [
+    { id: 'a', file: IMG_A, url: null, label: 'A案', note: null, mark: 'good' },
+    { id: 'b', file: null, url: 'https://example.com/b.png', label: null, note: null, mark: null },
+  ]);
+  assert.equal(task.images.length, 3);
+  assert.notEqual(task.images[2].id, 'a'); // 重複したidは振り直す
+  assert.equal(task.pickedImageId, null); // 捨てた候補は採用として残さない
+  assert.equal(sanitizeData({ tasks: [{ id: 'u', images: [{ id: 'x', file: IMG_A }], pickedImageId: 'x' }] }).tasks[0].pickedImageId, 'x');
+  assert.deepEqual(sanitizeData({ tasks: [{ id: 'v' }] }).tasks[0].images, []);
+});
+
+test('image candidates: marks, a single pick, moving and removing', () => {
+  const { run } = client();
+  run(`data.tasks = [{id:'t', title:'サムネイルを選ぶ', status:'todo'}];
+    addTaskImages(taskById('t'), [{file:'${IMG_A}', label:'A'}, {url:'https://example.com/b.png'}, {url:'https://example.com/b.png'}, {url:'javascript:alert(1)'}, {file:'../x.png'}]);`);
+  assert.equal(run('data.tasks[0].images.length'), 2);
+  const [a, b] = JSON.parse(run('JSON.stringify(data.tasks[0].images.map((image) => image.id))'));
+  run(`togglePickImage(taskById('t'), '${a}');`);
+  assert.equal(run('data.tasks[0].pickedImageId'), a);
+  run(`togglePickImage(taskById('t'), '${b}');`);
+  assert.equal(run('data.tasks[0].pickedImageId'), b); // 採用は1件だけ
+  run(`toggleImageMark(taskById('t'), '${b}', 'out');`);
+  assert.equal(run('data.tasks[0].pickedImageId'), null); // 外したら採用も外れる
+  run(`toggleImageMark(taskById('t'), '${a}', 'good'); ui.compareFilter = 'good';`);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(visibleCompareImages(taskById('t')).map((image) => image.id))`)), [a]);
+  run(`ui.compareFilter = 'hide-out'; togglePickImage(taskById('t'), '${b}');`);
+  assert.equal(run(`taskById('t').images[1].mark`), null); // 採用すると「外す」は解除
+  assert.equal(run(`moveTaskImage(taskById('t'), '${b}', -1)`), true);
+  assert.equal(run('data.tasks[0].images[0].id'), b);
+  assert.equal(run(`moveTaskImage(taskById('t'), '${b}', -1)`), false);
+  run(`removeTaskImage(taskById('t'), '${b}');`);
+  assert.equal(run('data.tasks[0].images.length'), 1);
+  assert.equal(run('data.tasks[0].pickedImageId'), null);
+});
+
+test('image candidates accept only http(s) URLs even though task links also accept local files', () => {
+  const { run } = client();
+  run(`data.tasks = [{id:'t', title:'T', status:'todo', links:[{url:'file:///D:/a.png', title:'ローカル'}, {url:'https://example.com/b.png', title:'B'}]}];`);
+  // 資料リンクのローカル画像は比較ボードの取り込み候補に出さない(サーバーのsanitizeImagesが捨てるため)
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(linkImageCandidates(taskById('t')).map((link) => link.url))`)), ['https://example.com/b.png']);
+  assert.equal(run(`addTaskImages(taskById('t'), [{url:'file:///D:/a.png'}, {url:'D:\\c.png'}]).length`), 0);
+  assert.equal(run(`imageSrc({ url: 'file:///D:/a.png' })`), null);
+  assert.equal(run(`imageSrc({ url: 'https://example.com/b.png' })`), 'https://example.com/b.png');
+});
+
+test('todo rows and the compare board render escaped candidates, and the board opens from the hash', () => {
+  const { run } = client();
+  run(`data.tasks = [{id:'t', title:'<b>サムネ</b>', status:'todo', links:[{url:'https://example.com/c.webp?x=1', title:'C案'}, {url:'https://example.com/doc', title:null}],
+    images:[{id:'i1', file:'${IMG_A}', url:null, label:'"><img src=x onerror=alert(1)>', note:'<script>', mark:'good'},
+            {id:'i2', file:null, url:'https://example.com/b.png?a=1&b=2', label:null, note:null, mark:'out'}],
+    pickedImageId:'i1'}, {id:'empty', title:'画像なし', status:'todo'}];`);
+  const row = run('renderTodo()');
+  assert.ok(row.includes(`src="/api/images/${IMG_A}"`));
+  assert.ok(row.includes('src="https://example.com/b.png?a=1&amp;b=2"'));
+  assert.ok(row.includes('referrerpolicy="no-referrer"'));
+  assert.ok(row.includes('🏆 採用: &quot;&gt;&lt;img'));
+  assert.ok(!row.includes('<img src=x'));
+  assert.ok(row.includes('compare-open-btn is-empty')); // 候補が無いタスクにも追加の入口がある
+  assert.equal(run('renderCompareOverlay()'), '');
+
+  run(`location = { hash: '#kanban?compare=t', pathname: '/', search: '' };`);
+  run('applyHash();');
+  assert.equal(run('ui.compareTaskId'), 't');
+  assert.ok(run('buildHash()').includes('compare=t'));
+  const board = run('renderCompareOverlay()');
+  assert.ok(board.includes('&lt;b&gt;サムネ&lt;/b&gt;'));
+  assert.ok(board.includes('&lt;script&gt;'));
+  assert.ok(!board.includes('<script>'));
+  assert.ok(board.includes('🔗 資料リンクの画像 1件を候補に追加'));
+  assert.ok(board.includes('に決めて完了'));
+  assert.ok(board.includes('data-action-change="image-files"'));
+  run(`ui.compareFocusId = 'i2';`);
+  assert.ok(run('renderCompareOverlay()').includes('compare-focus'));
+  run(`location = { hash: '#kanban', pathname: '/', search: '' }; applyHash();`);
+  assert.equal(run('ui.compareTaskId'), null);
+  run(`openCompare('missing');`);
+  assert.equal(run('ui.compareTaskId'), null);
+});
+
+test('compare board clicks change marks and completing with a pick closes the board', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [{id:'t', title:'T', status:'todo', links:[{url:'https://example.com/c.png', title:'C案'}],
+    images:[{id:'i1', file:'${IMG_A}', url:null, label:null, note:null, mark:null}], pickedImageId:null}];`);
+  const click = (dataset) => {
+    const element = { dataset };
+    listeners.click({ target: { closest: (selector) => (selector === '[data-action]' ? element : null) } });
+  };
+  click({ action: 'compare-open', id: 't' });
+  assert.equal(run('ui.compareTaskId'), 't');
+  click({ action: 'image-mark', id: 'i1', mark: 'good' });
+  assert.equal(run('data.tasks[0].images[0].mark'), 'good');
+  click({ action: 'image-from-links', id: 't' });
+  assert.equal(run('data.tasks[0].images[1].label'), 'C案');
+  click({ action: 'image-delete', id: 'i1' });
+  assert.equal(run('data.tasks[0].images.length'), 2); // 1回目は確認状態
+  click({ action: 'image-pick', id: 'i1' });
+  assert.equal(run('data.tasks[0].pickedImageId'), 'i1');
+  click({ action: 'compare-complete', id: 't' });
+  assert.equal(run('data.tasks[0].status'), 'done');
+  assert.equal(run('ui.compareTaskId'), null);
+});
+
+test('unused image files are removed only when no data or backup refers to them', () => {
+  const { createStore } = require(path.join(root, 'store.js'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  try {
+    const store = createStore(dir);
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+    const [used, backedUp, unused, fresh] = [png, png, png, png].map((buffer) => store.saveImage(buffer));
+    assert.match(used, /^[0-9a-f]{32}\.png$/);
+    assert.equal(store.saveImage(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null);
+    store.writeData({ tasks: [{ id: 't', title: 'T', images: [{ id: 'i', file: used }] }] });
+    fs.mkdirSync(path.join(dir, 'backups'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'backups', 'enchanter-2026-01-01.json'), JSON.stringify({ tasks: [{ images: [{ file: backedUp }] }] }));
+    const old = Date.now() / 1000 - 3 * 24 * 3600;
+    [used, backedUp, unused].forEach((file) => fs.utimesSync(store.imagePath(file), old, old));
+    assert.equal(store.removeUnusedImages(), 1);
+    assert.deepEqual(fs.readdirSync(store.imagesDir).sort(), [used, backedUp, fresh].sort());
+    assert.equal(store.imagePath('../enchanter-data.json'), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('todo rows offer starting from the end of the last entry finished today, and it starts there', () => {
+  const { run } = client();
+  run(`data.tasks = [
+    {id:'prev', title:'Prev task', status:'in_progress'},
+    {id:'next', title:'Next task', status:'todo'}
+  ];
+    const now = Date.now();
+    // 0時直後に実行しても今日の範囲に収まるようにする
+    __lastEnd = Math.max(now - 5 * 60000, new Date(now).setHours(0, 0, 0, 0));
+    data.entries = [
+      {id:'old', taskId:'prev', start: now - 3 * 86400000, end: now - 3 * 86400000 + 60000},
+      {id:'e1', taskId:'prev', start: __lastEnd - 60000, end: __lastEnd}
+    ];`);
+  const html = run('renderTodo()');
+  assert.ok(html.includes('data-action="start-timer-from-last" data-id="next"'));
+  // 基準にした記録のタスク名をツールチップに出す
+  assert.ok(html.includes('title="直前の計測(Prev task)が終わった'));
+  assert.equal(run('startTimerFromLastEnd("next")'), true);
+  const entry = run('runningEntryForTask("next")');
+  assert.equal(entry.start, run('__lastEnd'));
+  assert.equal(run('taskById("next").status'), 'in_progress');
+  // 完了済みのタスクは内部関数から呼んでも計測を始めない
+  run(`data.tasks.push({id:'fin', title:'Finished', status:'done'})`);
+  assert.equal(run('startTimerFromLastEnd("fin")'), false);
+  assert.equal(run('runningEntryForTask("fin")'), null);
+});
+
+test('the resume button is hidden when nothing has finished today', () => {
+  const { run } = client();
+  run(`data.tasks = [{id:'next', title:'Next task', status:'todo'}];
+    data.entries = [{id:'old', taskId:'next', start: Date.now() - 3 * 86400000, end: Date.now() - 3 * 86400000 + 60000}];`);
+  assert.ok(!run('renderTodo()').includes('start-timer-from-last'));
+  assert.equal(run('startTimerFromLastEnd("next")'), false);
+  assert.equal(run('runningEntryForTask("next")'), null);
+  // lastEndedを渡さずに呼んでも例外にならずボタンを出さない
+  const controls = run('todoTimerControls(taskById("next"), null, Date.now())');
+  assert.ok(!controls.includes('start-timer-from-last'));
+});
+
+test('a form submit starts the calendar sync even if rendering throws', () => {
+  const { run, listeners } = client();
+  run(`data.entries = [{id:'r', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:null}];
+    synced = []; syncEntryToGoogle = (entry) => synced.push(entry.id);
+    renderAll = () => { throw new Error('render failed'); };`);
+  const form = { dataset: { actionSubmit: 'stop-at', id: 'r' }, values: { end: '2020-01-01T11:00' } };
+  assert.throws(() => listeners.submit({ target: { closest: () => form }, preventDefault() {} }), /render failed/);
+  assert.equal(run('synced.join()'), 'r');
+});
+
+test('calendar sync failures are kept, shown in the header and manage tab, and cleared by a retry', async () => {
+  const { context, run } = client();
+  let respond;
+  context.fetch = async () => respond();
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; boxRenders = 0; renderRunningBox = () => { boxRenders += 1; }; renderGoogleCard = () => {};
+    ui.googleStatus = { configured: true, connected: true };
+    data.tasks = [{id:'a', title:'<Alpha>', status:'todo'}];
+    data.entries = [
+      {id:'e1', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:new Date('2020-01-01T11:00').getTime()},
+      {id:'e2', taskId:'a', start:new Date('2020-01-01T12:00').getTime(), end:new Date('2020-01-01T13:00').getTime()},
+    ];`);
+  const ok = () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
+
+  // 成功して失敗も無ければヘッダーは描き直さない
+  respond = ok;
+  await run('syncEntryToGoogle(data.entries[0])');
+  assert.equal(run('ui.googleSyncFailures.length'), 0);
+  assert.equal(run('boxRenders'), 0);
+  assert.equal(run('googleSyncWarningHtml()'), '');
+
+  // サーバーのエラー応答と通信エラーはどちらも失敗として残す
+  respond = () => ({ ok: false, status: 502, json: async () => ({ error: '同期に失敗しました' }) });
+  await run('syncEntryToGoogle(data.entries[0])');
+  respond = () => { throw new TypeError('Failed to fetch'); };
+  await run('syncEntryToGoogle(data.entries[1])');
+  assert.deepEqual(JSON.parse(run('JSON.stringify(ui.googleSyncFailures.map((f) => [f.entryId, f.error]))')), [
+    ['e1', '同期に失敗しました(HTTP 502)'],
+    ['e2', 'サーバーに接続できませんでした'],
+  ]);
+  assert.equal(run('boxRenders'), 2);
+  assert.ok(run('googleSyncWarningHtml()').includes('カレンダー同期失敗 2件'));
+  const card = run('manageGoogleCard()');
+  assert.ok(card.includes('&lt;Alpha&gt; 10:00〜11:00'));
+  assert.ok(card.includes('data-action="google-retry-sync"'));
+
+  // 同じ記録の再失敗は1件のまま、再試行で成功すれば消える
+  await run('syncEntryToGoogle(data.entries[1])');
+  assert.equal(run('ui.googleSyncFailures.length'), 2);
+  respond = ok;
+  await run('retryGoogleSync()');
+  assert.equal(run('ui.googleSyncFailures.length'), 0);
+  assert.equal(run('googleSyncWarningHtml()'), '');
+
+  // 連携が切れていたら(409)未連携に切り替え、再試行ボタンの代わりに連携し直しを促す
+  respond = () => ({ ok: false, status: 409, json: async () => ({ error: 'Google未連携です' }) });
+  await run('syncEntryToGoogle(data.entries[0])');
+  assert.equal(run('ui.googleStatus.connected'), false);
+  assert.match(run('ui.googleSyncFailures[0].error'), /連携し直してください/);
+  const disconnectedCard = run('manageGoogleCard()');
+  assert.ok(disconnectedCard.includes('data-action="google-connect"'));
+  assert.ok(!disconnectedCard.includes('google-retry-sync'));
+});
+
+test('a 409 sync result redraws the manage tab card right away so it no longer says connected', async () => {
+  const { context, run } = client();
+  const card = { outerHTML: '' };
+  context.document.getElementById = (id) => (id === 'google-card' ? card : null);
+  context.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: 'Google未連携です' }) });
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; renderRunningBox = () => {};
+    ui.googleStatus = { configured: true, connected: true };
+    data.entries = [{id:'e1', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:new Date('2020-01-01T11:00').getTime()}];`);
+  card.outerHTML = run('manageGoogleCard()');
+  assert.ok(card.outerHTML.includes('連携済み'));
+  await run('syncEntryToGoogle(data.entries[0])');
+  assert.ok(card.outerHTML.includes('id="google-card"'));
+  assert.ok(!card.outerHTML.includes('連携済み'));
+  assert.ok(card.outerHTML.includes('data-action="google-connect"'));
+  assert.ok(card.outerHTML.includes('同期に失敗した作業記録が1件'));
+});
+
+test('retrying while disconnected keeps the failure list instead of silently dropping it', async () => {
+  const { context, run } = client();
+  let fetches = 0;
+  context.fetch = async () => { fetches += 1; return { ok: true, status: 200, json: async () => ({}) }; };
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; renderRunningBox = () => {}; renderGoogleCard = () => {};
+    ui.googleStatus = { configured: true, connected: false };
+    data.entries = [{id:'e1', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:new Date('2020-01-01T11:00').getTime()}];
+    ui.googleSyncFailures = [{ entryId: 'e1', error: 'Google連携が切れています', at: 0 }, { entryId: 'gone', error: 'x', at: 0 }];`);
+  await run('retryGoogleSync()');
+  assert.equal(fetches, 0);
+  assert.equal(run('ui.googleSyncFailures.length'), 2);
+
+  // 連携中なら送り直し、削除済みの記録は一覧から外す
+  run('ui.googleStatus = { configured: true, connected: true };');
+  await run('retryGoogleSync()');
+  assert.equal(fetches, 1);
+  assert.equal(run('ui.googleSyncFailures.length'), 0);
+});
+
+test('an exception while redrawing after a retry is caught and leaves the sync state intact', async () => {
+  const { context, run, listeners } = client();
+  const logged = [];
+  context.console = { ...console, warn() {}, error: (...args) => logged.push(args) };
+  context.fetch = async () => ({ ok: false, status: 502, json: async () => ({ error: '同期に失敗しました' }) });
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; renderRunningBox = () => {}; renderGoogleCard = () => {};
+    ui.googleStatus = { configured: true, connected: true };
+    data.entries = [{id:'e1', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:new Date('2020-01-01T11:00').getTime()}];
+    ui.googleSyncFailures = [{ entryId: 'e1', error: 'old', at: 0 }];
+    renders = 0; renderAll = () => { renders += 1; if (renders > 1) throw new Error('render failed'); };`);
+  // 1回目はクリック直後の同期的な描画、2回目が再試行後の描画(ここで例外)
+  const element = { dataset: { action: 'google-retry-sync' } };
+  listeners.click({ target: { closest: () => element } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run('renders'), 2);
+  assert.equal(logged.length, 1);
+  assert.match(String(logged[0][1]), /render failed/);
+  assert.equal(run('ui.googleSyncFailures.length'), 1);
+  assert.equal(run('ui.googleSyncFailures[0].error'), '同期に失敗しました(HTTP 502)');
+  assert.equal(run('ui.googleStatus.connected'), true);
+});
+
+test('an expired Google authorization shows a reconnect warning in the header until reconnected', () => {
+  const { run } = client();
+  run('ui.googleSyncFailures = []; ui.googleStatus = { configured: true, connected: false, expired: true };');
+  assert.ok(run('googleSyncWarningHtml()').includes('カレンダー連携切れ'));
+  run('ui.googleStatus = { configured: true, connected: false, expired: false };');
+  assert.ok(!run('googleSyncWarningHtml()').includes('カレンダー連携切れ'));
+});
+
+test('the manage card explains an expired authorization and how to stop it from expiring', () => {
+  const { run } = client();
+  run('ui.googleStatus = { configured: true, connected: false, expired: true };');
+  const card = run('manageGoogleCard()');
+  assert.ok(card.includes('期限切れ'));
+  assert.ok(card.includes('本番環境'));
+  assert.ok(card.includes('data-action="google-connect"'));
+});
+
+test('google status reports expired only while the marker exists and no token is stored', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  const port = await freePort();
+  fs.writeFileSync(path.join(dir, 'google-credentials.json'), JSON.stringify({ client_id: 'x', client_secret: 'y' }));
+  fs.writeFileSync(path.join(dir, 'google-token-expired.json'), JSON.stringify({ expiredAt: Date.now() }));
+  const child = spawn(process.execPath, [path.join(root, 'server.js')], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dir },
+    stdio: 'ignore',
+  });
+  try {
+    await waitForServer(port);
+    const status = async () => JSON.parse((await httpRequest(port, { method: 'GET', path: '/api/google/status' })).body);
+    assert.equal((await status()).expired, true);
+    const disconnect = await httpRequest(port, { method: 'POST', path: '/api/google/disconnect', headers: { 'X-Requested-With': 'enchanter' } });
+    assert.equal(disconnect.status, 204);
+    assert.equal((await status()).expired, false);
+    assert.equal(fs.existsSync(path.join(dir, 'google-token-expired.json')), false);
+  } finally {
+    child.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
