@@ -13,7 +13,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { fileURLToPath } = require('url');
 // テストはvm上でこのファイルを実行するため、相対パスではなく__dirname基準で読み込む
-const { createStore, sanitizeData, safeLinkUrl, readJsonSafe, writeJsonAtomic } = require(path.join(__dirname, 'store.js'));
+const { createStore, sanitizeData, safeLinkUrl, readJsonSafe, writeJsonAtomic, IMAGE_TYPES } = require(path.join(__dirname, 'store.js'));
 
 // ---- 設定 ----
 const PORT = Number(process.env.PORT) || 8787;
@@ -94,25 +94,32 @@ function requireCsrfHeader(req, res) {
   return true;
 }
 
-// リクエストボディを文字列として読み切ってから onEnd に渡す。
+// リクエストボディをバイト列として読み切ってから onEnd に渡す。
 // limit(既定 MAX_BODY)を超えた場合は413を返して接続を切り、onEnd は呼ばない。
-function readBody(req, res, onEnd, limit = MAX_BODY) {
+function readBodyBuffer(req, res, onEnd, limit = MAX_BODY) {
   const chunks = [];
   let size = 0;
   let aborted = false;
   req.on('data', (chunk) => {
+    if (aborted) return;
     size += chunk.length;
     if (size > limit) {
       aborted = true;
       sendJson(res, 413, { error: 'データが大きすぎます' });
       req.destroy();
+      return;
     }
     chunks.push(chunk);
   });
   req.on('end', () => {
-    // チャンク境界で多バイト文字が割れるため、バイト列を結合してから文字列にする
-    if (!aborted) onEnd(Buffer.concat(chunks).toString('utf8'));
+    if (!aborted) onEnd(Buffer.concat(chunks));
   });
+}
+
+// リクエストボディを文字列として読み切ってから onEnd に渡す(limitはreadBodyBufferと同じ)。
+function readBody(req, res, onEnd, limit = MAX_BODY) {
+  // チャンク境界で多バイト文字が割れるため、バイト列を結合してから文字列にする
+  readBodyBuffer(req, res, (buffer) => onEnd(buffer.toString('utf8')), limit);
 }
 
 // JSONとして読めて、かつオブジェクトであること(配列やnullは不可)を確認する
@@ -166,10 +173,57 @@ function handlePutData(req, res) {
   });
 }
 
+// ---- 画像候補 ----
+
+// 画像の本体をそのまま受け取り、data/images/に保存してファイル名を返す。
+// 形式は中身で判定し、表示できる画像(PNG/JPEG/GIF/WebP/AVIF)以外は受け付けない
+function handleUploadImage(req, res) {
+  readBodyBuffer(req, res, (buffer) => {
+    try {
+      const file = store.saveImage(buffer);
+      if (!file) {
+        sendJson(res, 415, { error: 'PNG・JPEG・GIF・WebP・AVIFの画像だけを追加できます' });
+        return;
+      }
+      sendJson(res, 201, { file });
+    } catch (error) {
+      sendInternalError(res, error);
+    }
+  });
+}
+
+// ファイル名は採番した形式だけを受け付ける。内容を推測して別の形式として扱わせない(nosniff)・
+// 画像を直接開いてもスクリプトなどを動かさない(CSP)。同じ名前の中身は変わらないので長くキャッシュさせる
+function handleGetImage(file, res) {
+  const full = store.imagePath(file);
+  if (!full) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+    return;
+  }
+  fs.readFile(full, (error, buffer) => {
+    if (error) {
+      res.writeHead(error.code === 'ENOENT' ? 404 : 500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(error.code === 'ENOENT' ? 'Not Found' : 'Internal Server Error');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': IMAGE_TYPES[file.split('.').pop()],
+      'Content-Length': buffer.length,
+      'Cache-Control': 'private, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+    });
+    res.end(buffer);
+  });
+}
+
 // ---- Google カレンダー連携 ----
 const GOOGLE_CREDENTIALS_FILE = path.join(DATA_DIR, 'google-credentials.json');
 const GOOGLE_TOKEN_FILE = path.join(DATA_DIR, 'google-token.json');
 const GOOGLE_SYNC_MAP_FILE = path.join(DATA_DIR, 'google-sync-map.json');
+// Googleが更新を拒否して連携が切れたときに残す記録(画面で「連携切れ」を出すため)。連携し直し・解除で消す
+const GOOGLE_TOKEN_EXPIRED_FILE = path.join(DATA_DIR, 'google-token-expired.json');
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_EVENTS_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
@@ -195,6 +249,16 @@ function deleteGoogleToken() {
   try { fs.unlinkSync(GOOGLE_TOKEN_FILE); } catch { /* 既に未連携なら無視 */ }
 }
 
+// 連携が切れた記録を消す(連携し直し・解除のとき。既に無ければ何もしない)
+function clearGoogleTokenExpired() {
+  try { fs.unlinkSync(GOOGLE_TOKEN_EXPIRED_FILE); } catch { /* 記録が無ければ無視 */ }
+}
+
+// トークンが無く、失効の記録が残っている(利用者に連携し直しを促す状態)
+function isGoogleTokenExpired() {
+  return !getGoogleToken() && fs.existsSync(GOOGLE_TOKEN_EXPIRED_FILE);
+}
+
 // Googleのトークンエンドポイントへ POST する。失敗時は label 付きのエラーを投げる
 async function requestGoogleToken(params, label) {
   const response = await fetch(GOOGLE_TOKEN_URL, {
@@ -202,12 +266,13 @@ async function requestGoogleToken(params, label) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(params),
   });
-  if (!response.ok) throw new Error(`${label}: ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(`${label}: ${response.status}`), { status: response.status });
   return response.json();
 }
 
 // アクセストークンが有効ならそのまま返し、期限切れ間近なら refresh_token で更新する。
-// 未連携・更新失敗時は null(呼び出し側は「未連携」として扱う)。
+// 未連携、またはGoogleが更新を拒否した(refresh_tokenの失効など)ときは null(呼び出し側は「未連携」として扱う)。
+// 通信エラーなど一時的な失敗ではトークンを消さずに例外を投げる(1回の失敗で以後の同期がすべて止まらないように)。
 async function getValidAccessToken() {
   const creds = getGoogleCredentials();
   const token = getGoogleToken();
@@ -230,7 +295,9 @@ async function getValidAccessToken() {
     return updated.access_token;
   } catch (error) {
     console.error('Googleアクセストークンの更新に失敗しました', error);
+    if (error.status !== 400 && error.status !== 401) throw error;
     deleteGoogleToken();
+    writeJsonAtomic(GOOGLE_TOKEN_EXPIRED_FILE, { expiredAt: Date.now() });
     return null;
   }
 }
@@ -298,6 +365,7 @@ async function handleOAuthCallback(url, res) {
       refresh_token: tokenResponse.refresh_token || (existing && existing.refresh_token),
       expiry: Date.now() + tokenResponse.expires_in * 1000,
     });
+    clearGoogleTokenExpired();
     redirect(res, '/?google=connected');
   } catch (error) {
     console.error('Google OAuth トークン取得に失敗しました', error);
@@ -314,7 +382,7 @@ async function handleSyncEntry(payload, res) {
   try {
     const accessToken = await getValidAccessToken();
     if (!accessToken) {
-      sendJson(res, 409, { error: 'Google未連携です' });
+      sendJson(res, 409, { error: 'Google未連携です', expired: isGoogleTokenExpired() });
       return;
     }
     const eventId = await upsertCalendarEvent(accessToken, { entryId, title, project, start, end });
@@ -326,7 +394,8 @@ async function handleSyncEntry(payload, res) {
 }
 
 function handleGoogleStatus(res) {
-  sendJson(res, 200, { configured: !!getGoogleCredentials(), connected: !!getGoogleToken() });
+  const token = getGoogleToken();
+  sendJson(res, 200, { configured: !!getGoogleCredentials(), connected: !!token, expired: !token && fs.existsSync(GOOGLE_TOKEN_EXPIRED_FILE) });
 }
 
 function handleGoogleAuthUrl(res) {
@@ -350,6 +419,7 @@ function handleGoogleAuthUrl(res) {
 
 function handleGoogleDisconnect(res) {
   deleteGoogleToken();
+  clearGoogleTokenExpired();
   sendNoContent(res);
 }
 
@@ -541,6 +611,17 @@ function routeRequest(req, res) {
     return;
   }
 
+  // ---- 画像候補 ----
+  if (url.pathname === '/api/images') {
+    if (allowMethod(req, res, 'POST') && requireCsrfHeader(req, res)) handleUploadImage(req, res);
+    return;
+  }
+
+  if (url.pathname.startsWith('/api/images/')) {
+    if (allowMethod(req, res, 'GET')) handleGetImage(url.pathname.slice('/api/images/'.length), res);
+    return;
+  }
+
   // ---- Google カレンダー連携 ----
   if (url.pathname === '/api/google/status') {
     if (allowMethod(req, res, 'GET')) handleGoogleStatus(res);
@@ -600,6 +681,14 @@ const server = http.createServer((req, res) => {
     sendInternalError(res, error);
   }
 });
+
+// 削除済みの候補の画像ファイルを起動時に片付ける(データにもバックアップにも残っていないものだけ)
+try {
+  const removed = store.removeUnusedImages();
+  if (removed) console.log(`使われていない画像を${removed}件削除しました`);
+} catch (error) {
+  console.warn('使われていない画像の整理に失敗しました', error);
+}
 
 server.listen(PORT, HOST, () => {
   console.log(`Enchanter が起動しました: http://localhost:${PORT} (bind: ${HOST})`);

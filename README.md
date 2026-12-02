@@ -63,6 +63,7 @@ bash mac/uninstall-launchagent.sh
 - 8時間以上のタイマーには止め忘れ確認を表示します。画面上部の「終了日時を指定」を開くと、実際に終了した日時を指定して停止できます。
 - タスク一覧の見積・累計表示に加え、集計ページでプロジェクト別の見積と実績を比較できます。比較は見積設定済みタスクの全期間累計です。
 - タスク・作業記録の削除は、表示される「直前の削除を取り消す」で最大20回戻せます。タスクに付随する作業記録も復元します。履歴はページ再読み込みやインポートで消えます。
+- 「サムネイルを選ぶ」のように画像を見比べて決めるタスクには、画像候補を付けられます(下記「画像候補の比較」)。
 - サーバーは各日の最初の保存時に、それまでのデータを `data/backups/enchanter-YYYY-MM-DD.json` に自動保存します（`DATA_DIR`指定時はその配下）。日付はサーバーのローカル日付で、同じ日のバックアップは上書きしません。認証情報は含まず、自動削除もしません。管理ページのインポートから復元できます。
 
 - 管理ページの「➕ 追加インポート」で、今のデータを残したままJSONファイルの項目を追加できます。同じidの項目は取り込まないため、同じファイルを何度読み込んでも重複しません。
@@ -84,6 +85,17 @@ bash mac/uninstall-launchagent.sh
 - **Googleカレンダー連携**(任意) — タイマーを停止する(または作業記録を追加・編集して終了時刻が確定する)たびに、その作業記録をGoogleアカウントのメインカレンダーへ自動で反映します。詳細は下記「Googleカレンダー連携」を参照してください
 - **URLにタブ状態を反映** — 表示中のタブや日付・期間は `#timeline?date=2026-07-05` のようにURLハッシュへ反映されるので、リロードしても状態が保たれ、ブックマークもできます
 
+### 画像候補の比較
+
+サムネイル・ロゴ・バナーなど、候補の画像を見比べて1つに決めるタスク向けの機能です。
+
+- **追加** — タスク行の🖼ボタンで比較ボード(全画面)を開き、画像をドロップ・`Ctrl+V`で貼り付け・クリックして選択(複数可)・URLを入力して追加します。Todoのタスク行へ画像を直接ドロップしても追加できます。資料リンクに画像のURL(.png/.jpgなど)があれば、ボタン1つで候補に取り込めます
+- **並べて比較** — 候補は番号付きのカードで並び、「大きさ」スライダー(120〜720px)で実際の表示サイズに近い小ささでの見え方も確かめられます。背景は標準/白/黒/市松から選べます(透過画像の確認用)。大きさと背景はブラウザに記憶されます
+- **絞り込みと決定** — 各候補に「◎ 有力」「✕ 外す」の印、名前、メモを付けられます。「有力のみ」「外したものを隠す」で候補を絞り、最後に「🏆 採用」を1つ選ぶと「…に決めて完了」でタスクを完了できます
+- **拡大表示** — 画像をクリックすると暗い背景で大きく表示します。`←`/`→`で切り替え、`1`〜`9`で番号の候補へ移動、`G`有力・`X`外す・`P`採用・`Z`原寸/画面に合わせる、`Esc`で一覧へ戻ります
+- **一覧での表示** — Todoのタスク行に候補のサムネイル(採用済みなら採用した画像を先頭に大きく)、カンバンのカードに表紙として表示します。どちらもクリックで比較ボードを開きます
+- アップロードした画像は `data/images/` に保存されます(PNG・JPEG・GIF・WebP・AVIF、1枚20MBまで。SVGは不可)。どのデータ・日次バックアップからも参照されなくなった画像は、1日以上たってからサーバー起動時に削除します。管理タブのJSONエクスポートには画像そのものは含まれないので、別の環境へ移すときは `data/images/` も一緒にコピーしてください
+
 ### キーボードショートカット
 
 | キー | 動作 |
@@ -92,6 +104,7 @@ bash mac/uninstall-launchagent.sh
 | `N` | 新しいタスクを追加(Todoタブのタスク名入力へフォーカス) |
 | `Esc` | 編集をキャンセル |
 | `Ctrl+Z` / `⌘Z` | ガントでの直前のドラッグ移動を元に戻す |
+| `←` `→` `1`〜`9` `G` `X` `P` `Z` | 画像候補の比較ボードでの操作(上記「画像候補の比較」) |
 
 ## コマンドラインからの操作(Claude Codeなど)
 
@@ -104,6 +117,8 @@ node cli.js ls --today                             # 今日の対象タスク
 node cli.js start <id> / node cli.js stop          # 計測の開始/停止
 node cli.js done <id>                              # 完了(繰り返しタスクは次回分を生成)
 node cli.js sum --from -7                          # 直近1週間の作業時間
+node cli.js img <id> add D:\thumbs                  # フォルダ内の画像をすべて画像候補に追加
+node cli.js img <id> pick 2                        # 2番の候補を採用
 ```
 
 画面で保存しようとした時点でCLIによる変更が先に保存されていた場合は、上書きせずに最新の内容を読み込み直し、その旨を表示します(直前の操作はもう一度行ってください)。画面を複数のタブで開いている場合も同じで、他のタブの保存より古い内容からの保存は取り消されて読み直しになります。Googleカレンダー連携中は、CLIで確定した作業記録も起動中のサーバー経由で同期されます(サーバー未起動時は同期されません)。
@@ -133,11 +148,14 @@ node cli.js sum --from -7                          # 直近1週間の作業時�
 | GET | `/api/data/revision` | 現在のリビジョンを取得(画面が外部の変更を検出するため) |
 | GET | `/api/inbox` | 受信箱(`imports/`)のJSON一覧と中身を取得 |
 | POST | `/api/inbox/done` | 取り込んだファイルを `imports/取り込み済み/` へ移動 |
-| GET | `/api/google/status` | Google連携の設定・接続状態を取得 |
+| GET | `/api/google/status` | Google連携の設定・接続状態を取得(`expired`は承認の期限切れで連携が切れているかどうか) |
 | GET | `/api/google/auth-url` | Google OAuth認可URLを取得 |
 | GET | `/oauth/callback` | Google OAuthのリダイレクト先(認可コード→トークン交換) |
 | POST | `/api/google/disconnect` | Google連携を解除 |
 | POST | `/api/calendar/sync-entry` | 1件の作業記録をGoogleカレンダーに反映(作成/更新) |
+| POST | `/api/open-local` | 資料リンクに登録したローカルファイルをサーバーのPCの既定のアプリで開く |
+| POST | `/api/images` | 画像候補の画像を保存(本体をそのまま送る。`{ file }`を返す) |
+| GET | `/api/images/<file>` | 保存した画像を取得 |
 
 ## データ構造
 
@@ -146,9 +164,10 @@ node cli.js sum --from -7                          # 直近1週間の作業時�
   "clients": [{ "id": "...", "name": "..." }],
   "categories": [{ "id": "...", "name": "開発" }],
   "projects": [{ "id": "...", "name": "...", "customId": "...", "clientId": "...", "color": "#7c5cff" }],
-  "tasks": [{ "id": "...", "title": "...", "projectId": "...", "categoryId": "...", "status": "todo", "createdAt": 0, "completedAt": null, "plannedStart": "2026-07-05", "plannedEnd": "2026-07-07", "importance": 3, "weight": 2, "estimateMinutes": 120, "note": "自由記述メモ", "tags": ["デザイン", "急ぎ"], "links": [{ "url": "https://example.com/spec", "title": "仕様書" }], "subtasks": [{ "id": "...", "title": "...", "done": false }] }],
+  "tasks": [{ "id": "...", "title": "...", "projectId": "...", "categoryId": "...", "status": "todo", "createdAt": 0, "completedAt": null, "plannedStart": "2026-07-05", "plannedEnd": "2026-07-07", "importance": 3, "weight": 2, "estimateMinutes": 120, "note": "自由記述メモ", "tags": ["デザイン", "急ぎ"], "links": [{ "url": "https://example.com/spec", "title": "仕様書" }], "subtasks": [{ "id": "...", "title": "...", "done": false }], "images": [{ "id": "...", "file": "<32桁の16進数>.png", "url": null, "label": "A案", "note": "文字が読みやすい", "mark": "good", "addedAt": 0 }], "pickedImageId": "..." }],
   "entries": [{ "id": "...", "taskId": "...", "start": 0, "end": null }],
-  "filters": [{ "id": "...", "name": "今週の高重要度", "clientId": null, "projectId": "...", "categoryId": null, "importance": "3", "weight": "", "month": "", "tag": "" }]
+  "filters": [{ "id": "...", "name": "今週の高重要度", "clientId": null, "projectId": "...", "categoryId": null, "importance": "3", "weight": "", "month": "", "tag": "" }],
+  "todoLayout": [["today", "limited"], ["upcoming", "recurring"]]
 }
 ```
 
@@ -162,9 +181,13 @@ node cli.js sum --from -7                          # 直近1週間の作業時�
 
 ローカルファイルは「イントロ動画 D:\YouTube\talk-intro.mp4」のようにWindowsの絶対パス(`D:/...`や`file:///D:/...`も可)を行末に書くと、`file:///D:/YouTube/talk-intro.mp4`の形で保存されます(CLIでは`-l "タイトル D:\path\file.mp4"`)。クリックするとEnchanterのサーバーがそのPCの既定のアプリで開きます。開けるのは資料リンクに登録した、動画・音声・画像・PDF・テキスト(mp4 mov mkv webm m4v avi wav mp3 m4a flac ogg png jpg jpeg gif webp pdf txt srt md)のファイルだけです。
 
+`images` はタスクの画像候補の配列です。`file`は`data/images/`に保存した画像のファイル名、`url`は外部の画像(http/httpsのみ)で、どちらか一方を持ちます。`mark`は`"good"`(有力)/`"out"`(外す)/`null`、`label`(名前)と`note`(メモ)は任意です。`pickedImageId`は採用した候補の`id`(未決定は`null`)です。
+
 `categories` は「管理」タブで予め作成するカテゴリのマスタです。各タスクは`categoryId`でひとつのカテゴリを参照できます(未設定は`null`)。カテゴリを削除すると、参照していたタスクの`categoryId`は`null`(カテゴリなし)に戻ります。
 
 `filters` はTodo/カンバンタブの絞り込み条件を名前を付けて保存したものです。`clientId`/`projectId`/`categoryId`は対象なしを`null`で表し、`importance`/`weight`は`""`(すべて)/`"0"`〜`"3"`、`month`は`"YYYY-MM"`または`""`(指定なし)、`tag`はタグ名または`""`(指定なし)です。
+
+`todoLayout` はTodoタブの分類エリア(`today`=今日やる / `limited`=限定的なタスク / `upcoming`=開始前のタスク / `recurring`=恒常的なタスク)の配置で、左の列・右の列それぞれに上から並べるキーの配列です。各エリアの見出しの「⠿」をドラッグして(またはつまみにフォーカスして Alt+矢印キーで)動かすと保存されます。`null`や欠けたキーは既定の配置で補います。
 
 `entries` の `end: null` は計測中を表します。
 
@@ -176,7 +199,8 @@ node cli.js sum --from -7                          # 直近1週間の作業時�
 
 1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作成(または既存のものを利用)
 2. 「APIとサービス」→「ライブラリ」から **Google Calendar API** を有効化
-3. 「APIとサービス」→「OAuth同意画面」を設定(個人利用なら「テスト」モードで自分のGoogleアカウントをテストユーザーに追加すればOK)
+3. 「APIとサービス」→「OAuth同意画面」を設定。自分のGoogleアカウントを「テストユーザー」に追加したうえで、公開ステータスを **「本番環境」** に切り替える(個人利用なので審査は不要)。連携時に「確認されていないアプリ」の警告が出たら「詳細」→「移動」で進める。
+   - 公開ステータスが「テスト」のままだと、承認は7日ごとに切れ、連携が切れると画面に「カレンダー連携切れ」が出ます。管理タブから連携し直せば戻ります
 4. 「認証情報」→「認証情報を作成」→「OAuthクライアントID」で、アプリケーションの種類に **「デスクトップ アプリ」** を選択して作成
 5. 発行された「クライアントID」「クライアントシークレット」を `data/google-credentials.json` に次の形式で保存:
 
