@@ -248,7 +248,7 @@ function renderCompareOverlay() {
           </div>
           <div class="compare-header-actions">
             ${compareLinkImport(task)}
-            ${picked && task.status !== 'done' ? `<button type="button" class="btn btn-primary" data-action="compare-complete" data-id="${esc(task.id)}">✓ 「${esc(imageLabel(task, picked))}」に決めて完了</button>` : ''}
+            ${picked && task.status !== 'done' && !isStatusLocked(task) ? `<button type="button" class="btn btn-primary" data-action="compare-complete" data-id="${esc(task.id)}">✓ 「${esc(imageLabel(task, picked))}」に決めて完了</button>` : ''}
             <button type="button" class="btn-icon compare-close" data-action="compare-close" title="閉じる (Esc)" aria-label="比較を閉じる">✕</button>
           </div>
         </header>

@@ -122,9 +122,10 @@ function sanitizeImages(images) {
 }
 
 // status未設定の旧データ(done: booleanのみ)を新形式へ変換する後方互換マイグレーション
+// 恒常的なタスク(繰り返し)は状態を変えられないため、完了済みの過去分以外は未着手にそろえる
 function sanitizeStatus(task) {
-  if (TASK_STATUSES.has(task.status)) return task.status;
-  return task.done === true ? 'done' : 'todo';
+  const status = TASK_STATUSES.has(task.status) ? task.status : (task.done === true ? 'done' : 'todo');
+  return REPEAT_VALUES.has(task.repeat) && status !== 'done' ? 'todo' : status;
 }
 
 function sanitizeSubtasks(subtasks) {

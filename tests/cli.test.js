@@ -54,18 +54,39 @@ test('add works without a server and stores sanitized fields; ls prints one line
   }
 });
 
-test('done stops the timer and creates the next repeat like the UI does', () => {
+test('done stops the timer like the UI does', () => {
   const dir = tempDataDir(SAMPLE);
   try {
-    assert.equal(cli(dir, 'edit', 'aaa111', '-r', 'weekly', '--start', '2099-01-01').code, 0);
     assert.match(cli(dir, 'start', 'aaa111').out, /in_progress .*▶$/);
     const done = cli(dir, 'done', 'aaa111');
     assert.equal(done.code, 0, done.err);
-    assert.match(done.out, /\nnext \S+ todo 既存 2099\/1\/8$/);
     const data = readFile(dir);
     assert.equal(data.entries.length, 1);
     assert.notEqual(data.entries[0].end, null);
     assert.equal(data.tasks.find((task) => task.id === 'aaa111').status, 'done');
+    assert.equal(data.tasks.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('recurring tasks keep their status: status/done fail, start and log do not advance it', () => {
+  const dir = tempDataDir(SAMPLE);
+  try {
+    assert.equal(cli(dir, 'status', 'aaa111', 'wip').code, 0);
+    // 恒常的なタスクにすると、未完了の状態は未着手に戻る
+    assert.match(cli(dir, 'edit', 'aaa111', '-r', 'weekly').out, /^aaa111 todo /);
+    const before = fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8');
+    const done = cli(dir, 'done', 'aaa111');
+    assert.equal(done.code, 1);
+    assert.match(done.err, /恒常的なタスク/);
+    assert.equal(cli(dir, 'status', 'aaa111', 'review').code, 1);
+    assert.equal(fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8'), before);
+    assert.match(cli(dir, 'start', 'aaa111').out, /^aaa111 todo .*▶$/);
+    assert.equal(cli(dir, 'log', 'aaa111', '00:00', '00:01').code, 0);
+    const data = readFile(dir);
+    assert.equal(data.tasks.find((task) => task.id === 'aaa111').status, 'todo');
+    assert.equal(data.tasks.length, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

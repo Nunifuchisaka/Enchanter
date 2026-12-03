@@ -29,7 +29,7 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 | 定数・表示名(状態・重要度・繰り返し) | `js/constants.js` |
 | 日付・時刻の計算/表示 | `js/time.js` |
 | `data`/`ui`の定義、保存(`save`)、読み込み、Google連携のクライアント側、`taskById`などの検索 | `js/state.js` |
-| 絞り込み・並び順・繰り返し生成・タグ解析など純粋なロジック | `js/domain.js` |
+| 絞り込み・並び順・タグ解析など純粋なロジック | `js/domain.js` |
 | データを変更する操作(タイマー・状態変更・削除/取り消し)、URLハッシュ | `js/mutations.js` |
 | 描画の共通部品(`esc`、選択肢、チップ、Todo/カンバン共通の絞り込みUI) | `js/render-common.js` |
 | 各タブの描画 | `js/tab-todo.js` / `tab-kanban.js` / `tab-timeline.js` / `tab-gantt.js` / `tab-report.js` / `tab-manage.js` |
@@ -54,7 +54,7 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 - `data` — 永続化されるモデル`{ clients, categories, projects, tasks, entries, filters }`。`data/enchanter-data.json`と同じ形(詳細は`README.md`の「データ構造」)。`end: null`の`entries`は計測中で、複数タスクを同時に計測できる
 - `ui` — タブ・日付範囲・絞り込み・編集中のidなど一時的な表示状態。永続化しない
 - 更新は必ず「`data`/`ui`を直接変更 → `save()` → `renderAll()`」。`save()`は`data`全体を`PUT /api/data`し、`saveChain`で直列化される。CLIなど他の場所での変更を上書きしないよう、読み込み時のリビジョン(ファイル内容のハッシュ)を`If-Match`で送り、食い違えばサーバーが409を返して画面は最新を読み直す。画面は5秒ごとと再表示時に`/api/data/revision`を確認し、編集中でなければ外部の変更を取り込む(`checkExternalChange`)。`renderAll()`はアクティブなタブの`render*()`が返すHTML文字列で`#view`を丸ごと置き換える(仮想DOMなし)。最後に`buildHash()`の結果を`history.replaceState`でURLに反映するので、変更ごとにハッシュを更新する必要はない。`applyHash()`が`init()`と`hashchange`でハッシュを検証して`ui`へ戻す
-- `task.status`は`todo`→`in_progress`→`waiting_review`→`done`の順に巡回する(`TASK_STATUS_ORDER`)。`done`になったとき(`setTaskStatus`)だけ、計測中タイマーの停止と繰り返しタスクの次回分生成が起きる。タイマー開始で`todo`は`in_progress`になる
+- `task.status`は`todo`→`in_progress`→`waiting_review`→`done`の順に巡回する(`TASK_STATUS_ORDER`)。`done`になったとき(`setTaskStatus`)だけ計測中タイマーが止まる。タイマー開始で`todo`は`in_progress`になる。恒常的なタスク(`task.repeat`あり)は完了の概念がないため状態を変えられない(`isStatusLocked`。UI・CLIとも`setTaskStatus`で弾き、未完了なら`todo`に固定。サーバーの`sanitizeStatus`も同じ正規化をする)
 - カテゴリはマスタ(`data.categories`)を`task.categoryId`で参照する。タグはマスタなしの文字列配列(`allTags()`で導出)
 
 ### イベントと編集

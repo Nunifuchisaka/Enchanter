@@ -614,6 +614,7 @@ document.addEventListener('submit', (event) => {
       task.projectId = formData.get('projectId') || null;
       task.categoryId = formData.get('categoryId') || null;
       task.repeat = formData.get('repeat') || null;
+      resetLockedStatus(task);
       task.estimateMinutes = parseEstimate(formData.get('estimateMinutes'));
       task.importance = parseLevel(formData.get('importance'));
       task.weight = parseLevel(formData.get('weight'));
@@ -946,8 +947,7 @@ function finishKanbanDrag(event, commit) {
   if (!commit || !drag.started || !column) return;
   const task = taskById(drag.taskId);
   if (!task) return;
-  reorderKanbanTask(task, column.dataset.status, position.before?.dataset.id, position.after?.dataset.id);
-  save();
+  if (reorderKanbanTask(task, column.dataset.status, position.before?.dataset.id, position.after?.dataset.id)) save();
   renderAll();
 }
 

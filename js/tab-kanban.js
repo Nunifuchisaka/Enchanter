@@ -38,7 +38,9 @@ function kanbanCard(task) {
       <div class="kanban-card-control" tabindex="0" role="slider"
         aria-label="${esc(task.title)}のステータス" aria-valuemin="0" aria-valuemax="${TASK_STATUS_ORDER.length - 1}"
         aria-valuenow="${statusIndex}" aria-valuetext="${TASK_STATUS_LABELS[task.status]}"
-        aria-orientation="horizontal" aria-keyshortcuts="ArrowLeft ArrowRight">
+        aria-orientation="horizontal"${isStatusLocked(task)
+          ? ' aria-readonly="true" title="恒常的なタスクは状態を変えられません"'
+          : ' aria-keyshortcuts="ArrowLeft ArrowRight"'}>
         <div class="kanban-card-title">${esc(task.title)}</div>
         <div class="kanban-card-meta">
           ${commonTaskChips(task)}
