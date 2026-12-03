@@ -107,7 +107,7 @@ function promoteStartedTasks() {
   const startedTaskIds = new Set(data.entries.map((entry) => entry.taskId));
   let changed = false;
   data.tasks.forEach((task) => {
-    if (task.status === 'todo' && startedTaskIds.has(task.id)) {
+    if (task.status === 'todo' && startedTaskIds.has(task.id) && !isStatusLocked(task)) {
       task.status = 'in_progress';
       changed = true;
     }

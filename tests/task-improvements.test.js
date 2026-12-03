@@ -54,6 +54,43 @@ test('search includes completed tasks, notes and normalized tags; today appears 
   assert.ok(html.includes('Future task'));
 });
 
+test('recurring tasks cannot change status from the todo row, kanban or a timer start', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [
+    {id:'r1', title:'Routine', status:'todo', repeat:'daily'},
+    {id:'n1', title:'Normal', status:'todo'}
+  ];`);
+  const html = run('renderTodo()');
+  assert.ok(!html.includes('data-action="cycle-status" data-id="r1"'));
+  assert.ok(html.includes('status-locked'));
+  assert.ok(html.includes('data-action="cycle-status" data-id="n1"'));
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'r1' } }) } });
+  assert.equal(run("taskById('r1').status"), 'todo');
+  assert.equal(run("setTaskStatus(taskById('r1'), 'done')"), false);
+  assert.equal(run("reorderKanbanTask(taskById('r1'), 'in_progress', null, null)"), false);
+  assert.equal(run("reorderKanbanTask(taskById('r1'), 'todo', null, null)"), true);
+  run("startTimer('r1'); startTimer('n1');");
+  assert.equal(run("taskById('r1').status"), 'todo');
+  assert.equal(run("taskById('n1').status"), 'in_progress');
+  assert.equal(run('data.tasks.length'), 2);
+  assert.ok(run('renderKanban()').includes('aria-readonly="true"'));
+  // 読み込み時の「記録があれば作業中」も恒常的なタスクには適用しない
+  assert.equal(run('promoteStartedTasks()'), false);
+  // 作業中のタスクを恒常的にすると未着手へ戻る
+  run("taskById('n1').repeat = 'weekly'; resetLockedStatus(taskById('n1'));");
+  assert.equal(run("taskById('n1').status"), 'todo');
+});
+
+test('sanitizeData puts unfinished recurring tasks back to todo and keeps finished ones', () => {
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  const tasks = sanitizeData({ tasks: [
+    { id: 'a', title: 'A', status: 'in_progress', repeat: 'daily' },
+    { id: 'b', title: 'B', status: 'done', repeat: 'daily', completedAt: 5 },
+    { id: 'c', title: 'C', status: 'waiting_review' },
+  ] }).tasks;
+  assert.deepEqual(tasks.map((task) => task.status), ['todo', 'done', 'waiting_review']);
+});
+
 test('todo group layout can be rearranged by key, saved and reset', () => {
   const { run, listeners } = client();
   const order = (html) => [...html.matchAll(/data-group-key="([a-z]+)"/g)].map((match) => match[1]);

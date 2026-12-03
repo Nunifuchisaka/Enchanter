@@ -100,6 +100,18 @@ function todoTimerControls(task, running, now, lastEnded) {
   return timerStartButton(task) + timerResumeButton(task, lastEnded);
 }
 
+// 状態切替ボタン。恒常的なタスクは完了がないため押せない🔁表示にする
+function statusToggle(task, statusClass) {
+  if (isStatusLocked(task)) {
+    return `<button type="button" class="status-toggle status-locked" disabled
+        aria-label="ステータス: 恒常的なタスク(変更できません)" title="恒常的なタスクは状態を変えられません"></button>`;
+  }
+  return `<button type="button" class="status-toggle${statusClass ? ' status-' + statusClass : ''}"
+        data-action="cycle-status" data-id="${esc(task.id)}"
+        aria-label="ステータス: ${TASK_STATUS_LABELS[task.status]}(クリックで次の状態へ)"
+        title="クリックで状態を切り替え(未着手 → 作業中 → 作業済み → 完了)"></button>`;
+}
+
 // タスク一覧の1行。編集中ならフォームに差し替える。lastEndedは描画ごとに1回求めたlastEndedEntryToday()
 function todoTaskRow(task, now, lastEnded) {
   if (ui.editingTask === task.id) return todoTaskEditRow(task);
@@ -111,10 +123,7 @@ function todoTaskRow(task, now, lastEnded) {
   const isToday = task.todayDate === todayStr();
   return `
     <li class="task-item ${statusClass}${isDueToday(task) ? ' due-today' : ''}" data-image-drop data-id="${esc(task.id)}">
-      <button type="button" class="status-toggle${statusClass ? ' status-' + statusClass : ''}"
-        data-action="cycle-status" data-id="${esc(task.id)}"
-        aria-label="ステータス: ${TASK_STATUS_LABELS[task.status]}(クリックで次の状態へ)"
-        title="クリックで状態を切り替え(未着手 → 作業中 → 作業済み → 完了)"></button>
+      ${statusToggle(task, statusClass)}
       <div class="task-main">
         <button type="button" class="task-title" data-action="edit-task" data-id="${esc(task.id)}" title="タスク名を変更" aria-label="${esc(task.title)}のタスク名を変更">${esc(task.title)}</button>
         ${task.note ? `<div class="task-note">${esc(task.note)}</div>` : ''}

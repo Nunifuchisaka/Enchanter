@@ -29,7 +29,7 @@ function startTimer(taskId, start = Date.now()) {
   if (runningEntryForTask(taskId)) return;
   const task = taskById(taskId);
   if (!task) return;
-  if (task.status === 'todo') task.status = 'in_progress';
+  if (task.status === 'todo' && !isStatusLocked(task)) task.status = 'in_progress';
   data.entries.push({ id: uid(), taskId, start: Math.min(start, Date.now()), end: null });
   save();
   renderAll();
@@ -74,21 +74,29 @@ function stopAllTimers() {
   stopped.forEach(syncEntryToGoogle);
 }
 
-// ステータスを直接設定し、付随する副作用(完了時刻・計測停止・繰り返し次回生成)を適用する。
+// ステータスを直接設定し、付随する副作用(完了時刻・計測停止)を適用する。恒常的なタスクは変えない。
 // 変更があればtrueを返す。save()/renderAll()は呼び出し側の責務
 function setTaskStatus(task, status) {
-  if (!TASK_STATUS_ORDER.includes(status) || task.status === status) return false;
+  if (!TASK_STATUS_ORDER.includes(status) || task.status === status || isStatusLocked(task)) return false;
   task.status = status;
   task.kanbanOrder = null;
   if (status === 'done') {
     task.completedAt = Date.now();
     const running = runningEntryForTask(task.id);
     if (running) stopTimer(running.id);
-    if (task.repeat) data.tasks.push(createNextOccurrence(task));
   } else {
     task.completedAt = null;
   }
   return true;
+}
+
+// 恒常的なタスクにしたとき、完了していなければ状態を未着手に戻す(以後は変えられない)。
+// サーバー側のsanitizeStatus(store.js)も読み込み時に同じ正規化をする
+function resetLockedStatus(task) {
+  if (!isStatusLocked(task) || task.status === 'done' || task.status === 'todo') return;
+  task.status = 'todo';
+  task.completedAt = null;
+  task.kanbanOrder = null;
 }
 
 // 分類エリアを移動する。columnIndexの列のbeforeKeyの直前(nullなら末尾)に入れ、変わったらtrue
@@ -106,6 +114,7 @@ function moveTodoGroup(key, columnIndex, beforeKey) {
 
 // カンバンで複数タスクの並び順を変える。ドロップ先の前後にあるタスクのIDで位置を決める
 function reorderKanbanTask(task, status, beforeId, afterId) {
+  if (task.status !== status && isStatusLocked(task)) return false;
   const tasks = data.tasks.filter((item) => item.status === status && item.id !== task.id).sort(compareKanbanTasks);
   let index = beforeId ? tasks.findIndex((item) => item.id === beforeId) : -1;
   if (index < 0 && afterId) index = tasks.findIndex((item) => item.id === afterId) + 1;
@@ -113,6 +122,7 @@ function reorderKanbanTask(task, status, beforeId, afterId) {
   setTaskStatus(task, status);
   tasks.splice(index, 0, task);
   tasks.forEach((item, order) => { item.kanbanOrder = order; });
+  return true;
 }
 
 // 確認ダイアログは出さない。ゴミ箱の2回クリック(armTaskDelete)で確認し、取り消しバナーで戻せる
