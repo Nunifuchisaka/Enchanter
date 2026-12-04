@@ -200,6 +200,11 @@ function isStatusLocked(task) {
   return Boolean(task.repeat);
 }
 
+// 状態をstatusへ変えられるか。恒常的なタスクは、以前の仕様で完了にした過去分を未着手へ戻すことだけ許す
+function canChangeStatus(task, status) {
+  return !isStatusLocked(task) || (task.status === 'done' && status === 'todo');
+}
+
 // Todoの分類エリアの配置を2列に整える。未知・重複のキーは捨て、欠けたキーは既定の列の末尾に足す
 function normalizeTodoLayout(layout) {
   const columns = DEFAULT_TODO_LAYOUT.map(() => []);

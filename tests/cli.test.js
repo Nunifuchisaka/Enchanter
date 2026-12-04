@@ -92,6 +92,30 @@ test('recurring tasks keep their status: status/done fail, start and log do not 
   }
 });
 
+test('finished recurring tasks: done again is a no-op, and they can only go back to todo', () => {
+  const dir = tempDataDir(SAMPLE);
+  try {
+    assert.equal(cli(dir, 'done', 'aaa111').code, 0);
+    // 完了済みのまま恒常的なタスクにすると、完了は残る
+    assert.match(cli(dir, 'edit', 'aaa111', '-r', 'weekly').out, /^aaa111 done /);
+    const before = fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8');
+    // すでに同じ状態ならロックのエラーにせず、何も書き込まずに正常終了する
+    const again = cli(dir, 'done', 'aaa111');
+    assert.equal(again.code, 0, again.err);
+    assert.equal(fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8'), before);
+    const wip = cli(dir, 'status', 'aaa111', 'wip');
+    assert.equal(wip.code, 1);
+    assert.match(wip.err, /恒常的なタスク/);
+    assert.match(cli(dir, 'status', 'aaa111', 'todo').out, /^aaa111 todo /);
+    const task = readFile(dir).tasks.find((item) => item.id === 'aaa111');
+    assert.equal(task.status, 'todo');
+    assert.equal(task.completedAt, null);
+    assert.equal(cli(dir, 'done', 'aaa111').code, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('ambiguous ids and unknown options fail without writing', () => {
   const dir = tempDataDir(SAMPLE);
   try {

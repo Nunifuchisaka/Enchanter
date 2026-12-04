@@ -74,10 +74,10 @@ function stopAllTimers() {
   stopped.forEach(syncEntryToGoogle);
 }
 
-// ステータスを直接設定し、付随する副作用(完了時刻・計測停止)を適用する。恒常的なタスクは変えない。
+// ステータスを直接設定し、付随する副作用(完了時刻・計測停止)を適用する。恒常的なタスクは完了→未着手以外は変えない。
 // 変更があればtrueを返す。save()/renderAll()は呼び出し側の責務
 function setTaskStatus(task, status) {
-  if (!TASK_STATUS_ORDER.includes(status) || task.status === status || isStatusLocked(task)) return false;
+  if (!TASK_STATUS_ORDER.includes(status) || task.status === status || !canChangeStatus(task, status)) return false;
   task.status = status;
   task.kanbanOrder = null;
   if (status === 'done') {
@@ -114,7 +114,7 @@ function moveTodoGroup(key, columnIndex, beforeKey) {
 
 // カンバンで複数タスクの並び順を変える。ドロップ先の前後にあるタスクのIDで位置を決める
 function reorderKanbanTask(task, status, beforeId, afterId) {
-  if (task.status !== status && isStatusLocked(task)) return false;
+  if (task.status !== status && !canChangeStatus(task, status)) return false;
   const tasks = data.tasks.filter((item) => item.status === status && item.id !== task.id).sort(compareKanbanTasks);
   let index = beforeId ? tasks.findIndex((item) => item.id === beforeId) : -1;
   if (index < 0 && afterId) index = tasks.findIndex((item) => item.id === afterId) + 1;

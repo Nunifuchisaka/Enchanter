@@ -81,6 +81,40 @@ test('recurring tasks cannot change status from the todo row, kanban or a timer 
   assert.equal(run("taskById('n1').status"), 'todo');
 });
 
+test('finished recurring tasks can only go back to todo, from the todo row, kanban or the keyboard', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [
+    {id:'d1', title:'Old routine', status:'done', completedAt:5, repeat:'daily'},
+    {id:'d2', title:'Old routine 2', status:'done', completedAt:5, repeat:'weekly'},
+    {id:'d3', title:'Old routine 3', status:'done', completedAt:5, repeat:'weekly'}
+  ]; var saves = 0; save = () => { saves++; };`);
+  // 完了から未着手以外へは動かせない
+  assert.equal(run("canChangeStatus(taskById('d1'), 'in_progress')"), false);
+  assert.equal(run("canChangeStatus(taskById('d1'), 'todo')"), true);
+  assert.equal(run("reorderKanbanTask(taskById('d1'), 'waiting_review', null, null)"), false);
+  assert.equal(run("taskById('d1').status"), 'done');
+  // Todoの状態ボタンは押せて、未着手へ戻る
+  const toggle = run("statusToggle(taskById('d1'), 'done')");
+  assert.ok(toggle.includes('data-action="cycle-status" data-id="d1"'));
+  assert.ok(!toggle.includes('disabled'));
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'd1' } }) } });
+  assert.equal(run("taskById('d1').status"), 'todo');
+  assert.equal(run("taskById('d1').completedAt"), null);
+  assert.equal(run('saves'), 1);
+  // 未着手に戻ったら再びロックされ、押しても保存しない
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'd1' } }) } });
+  assert.equal(run("taskById('d1').status"), 'todo');
+  assert.equal(run('saves'), 1);
+  // カンバンは未着手カラムへのドロップだけ受け付ける
+  assert.equal(run("reorderKanbanTask(taskById('d2'), 'todo', null, null)"), true);
+  assert.equal(run("taskById('d2').status"), 'todo');
+  // キーボードの←は途中の状態を飛ばして未着手へ戻す
+  run('document.querySelectorAll = () => [];');
+  const card = { dataset: { id: 'd3' } };
+  listeners.keydown({ key: 'ArrowLeft', target: { closest: (selector) => (selector === '.kanban-card' ? card : null), tagName: 'DIV' }, preventDefault() {} });
+  assert.equal(run("taskById('d3').status"), 'todo');
+});
+
 test('sanitizeData puts unfinished recurring tasks back to todo and keeps finished ones', () => {
   const { sanitizeData } = require(path.join(root, 'store.js'));
   const tasks = sanitizeData({ tasks: [
