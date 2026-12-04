@@ -321,8 +321,7 @@ document.addEventListener('click', (event) => {
     case 'cycle-status': {
       const task = taskById(id);
       if (!task) return;
-      setTaskStatus(task, nextTaskStatus(task.status));
-      save();
+      if (setTaskStatus(task, nextTaskStatus(task.status))) save();
       break;
     }
     case 'del-task':
@@ -1008,7 +1007,9 @@ document.addEventListener('keydown', (event) => {
     const nextIndex = currentIndex + (event.key === 'ArrowRight' ? 1 : -1);
     if (nextIndex < 0 || nextIndex >= TASK_STATUS_ORDER.length) return;
     event.preventDefault();
-    if (setTaskStatus(task, TASK_STATUS_ORDER[nextIndex])) {
+    // 完了済みの恒常的なタスクは、←で途中の状態を飛ばして未着手へ戻す
+    const nextStatus = isStatusLocked(task) && task.status === 'done' && event.key === 'ArrowLeft' ? 'todo' : TASK_STATUS_ORDER[nextIndex];
+    if (setTaskStatus(task, nextStatus)) {
       save();
       renderAll();
       const movedCard = [...document.querySelectorAll('.kanban-card')]

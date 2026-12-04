@@ -101,7 +101,7 @@ function loadLogic(rawData) {
     syncEntryToGoogle = (entry) => { if (entry && entry.end !== null) __synced.push(entry); };`, context);
   const logic = vm.runInContext(`({
     get data() { return data; }, uid, taskById, projectById, clientById, categoryById, runningEntries,
-    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, isStatusLocked, resetLockedStatus, compareActiveTasks,
+    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, isStatusLocked, canChangeStatus, resetLockedStatus, compareActiveTasks,
     taskImages, imageLabel, addTaskImages, toggleImageMark, togglePickImage, removeTaskImage,
     parseTags, parseLinks, parseLevel, parseEstimate, planLabel, isOverdue, isDueToday, todayStr, toDateStr,
     fromDateStr, addDays, entryDur, overlapMs, reportRangeMs, timeToTimestamp, googleEventTitle,
@@ -441,7 +441,8 @@ const COMMANDS = {
   status(L, { positional }) {
     const task = findTask(L, positional[0]);
     const status = STATUS_ALIASES[positional[1]] || fail(`状態は todo|wip|review|done: ${positional[1] || ''}`);
-    if (L.isStatusLocked(task)) fail(`恒常的なタスク(繰り返し)は状態を変えられません: ${task.title}`);
+    if (task.status === status) return { changed: false, output: taskLine(L, task) };
+    if (!L.canChangeStatus(task, status)) fail(`恒常的なタスク(繰り返し)は完了から未着手へ戻す以外、状態を変えられません: ${task.title}`);
     const changed = L.setTaskStatus(task, status);
     return { changed, output: taskLine(L, task) };
   },
