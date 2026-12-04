@@ -40,8 +40,8 @@ function kanbanCard(task) {
         aria-valuenow="${statusIndex}" aria-valuetext="${TASK_STATUS_LABELS[task.status]}"
         aria-orientation="horizontal"${!isStatusLocked(task)
           ? ' aria-keyshortcuts="ArrowLeft ArrowRight"'
-          : task.status === 'done'
-            ? ' aria-keyshortcuts="ArrowLeft" title="恒常的なタスクは、完了から未着手へ戻すことだけできます"'
+          : canRevertToTodo(task)
+            ? ' aria-keyshortcuts="ArrowLeft" aria-description="←キーで未着手へ戻せます" title="恒常的なタスクは、完了から未着手へ戻すことだけできます"'
             : ' aria-readonly="true" title="恒常的なタスクは状態を変えられません"'}>
         <div class="kanban-card-title">${esc(task.title)}</div>
         <div class="kanban-card-meta">

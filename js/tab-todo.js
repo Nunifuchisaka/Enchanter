@@ -102,7 +102,7 @@ function todoTimerControls(task, running, now, lastEnded) {
 
 // 状態切替ボタン。恒常的なタスクは完了がないため押せない🔁表示にする(完了済みの過去分は未着手へ戻せる)
 function statusToggle(task, statusClass) {
-  if (isStatusLocked(task) && task.status === 'done') {
+  if (canRevertToTodo(task)) {
     return `<button type="button" class="status-toggle${statusClass ? ' status-' + statusClass : ''}"
         data-action="cycle-status" data-id="${esc(task.id)}"
         aria-label="ステータス: ${TASK_STATUS_LABELS[task.status]}(クリックで未着手へ戻す)"
