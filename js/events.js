@@ -1008,7 +1008,7 @@ document.addEventListener('keydown', (event) => {
     if (nextIndex < 0 || nextIndex >= TASK_STATUS_ORDER.length) return;
     event.preventDefault();
     // 完了済みの恒常的なタスクは、←で途中の状態を飛ばして未着手へ戻す
-    const nextStatus = isStatusLocked(task) && task.status === 'done' && event.key === 'ArrowLeft' ? 'todo' : TASK_STATUS_ORDER[nextIndex];
+    const nextStatus = canRevertToTodo(task) && event.key === 'ArrowLeft' ? 'todo' : TASK_STATUS_ORDER[nextIndex];
     if (setTaskStatus(task, nextStatus)) {
       save();
       renderAll();

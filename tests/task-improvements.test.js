@@ -105,11 +105,24 @@ test('finished recurring tasks can only go back to todo, from the todo row, kanb
   listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'd1' } }) } });
   assert.equal(run("taskById('d1').status"), 'todo');
   assert.equal(run('saves'), 1);
-  // カンバンは未着手カラムへのドロップだけ受け付ける
+  // カンバンは未着手カラムへのドロップだけ受け付け、ほかのカラムへのドロップは状態も保存も変えない
+  assert.equal(run("canRevertToTodo(taskById('d2'))"), true);
+  assert.ok(run('renderKanban()').includes('aria-description="←キーで未着手へ戻ります"'));
+  run('document.querySelectorAll = () => [];');
+  const savesBeforeDrop = run('saves');
+  for (const status of ['in_progress', 'waiting_review']) {
+    assert.equal(run(`reorderKanbanTask(taskById('d2'), '${status}', null, null)`), false);
+    assert.equal(run("taskById('d2').status"), 'done');
+  }
+  // →キーは完了の先がないので何もしない
+  const rightCard = { dataset: { id: 'd2' } };
+  listeners.keydown({ key: 'ArrowRight', target: { closest: (selector) => (selector === '.kanban-card' ? rightCard : null), tagName: 'DIV' }, preventDefault() {} });
+  assert.equal(run("taskById('d2').status"), 'done');
+  assert.equal(run('saves'), savesBeforeDrop);
   assert.equal(run("reorderKanbanTask(taskById('d2'), 'todo', null, null)"), true);
+  assert.equal(run("canRevertToTodo(taskById('d2'))"), false);
   assert.equal(run("taskById('d2').status"), 'todo');
   // キーボードの←は途中の状態を飛ばして未着手へ戻す
-  run('document.querySelectorAll = () => [];');
   const card = { dataset: { id: 'd3' } };
   listeners.keydown({ key: 'ArrowLeft', target: { closest: (selector) => (selector === '.kanban-card' ? card : null), tagName: 'DIV' }, preventDefault() {} });
   assert.equal(run("taskById('d3').status"), 'todo');

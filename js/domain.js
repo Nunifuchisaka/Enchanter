@@ -200,9 +200,14 @@ function isStatusLocked(task) {
   return Boolean(task.repeat);
 }
 
-// 状態をstatusへ変えられるか。恒常的なタスクは、以前の仕様で完了にした過去分を未着手へ戻すことだけ許す
+// 以前の仕様で完了にした恒常的なタスク(過去分)か。これだけは未着手へ戻せる
+function canRevertToTodo(task) {
+  return isStatusLocked(task) && task.status === 'done';
+}
+
+// 状態をstatusへ変えられるか。恒常的なタスクは、完了済みの過去分を未着手へ戻すことだけ許す
 function canChangeStatus(task, status) {
-  return !isStatusLocked(task) || (task.status === 'done' && status === 'todo');
+  return !isStatusLocked(task) || (canRevertToTodo(task) && status === 'todo');
 }
 
 // Todoの分類エリアの配置を2列に整える。未知・重複のキーは捨て、欠けたキーは既定の列の末尾に足す
