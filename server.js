@@ -228,6 +228,8 @@ const TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
 // 認可開始時に発行し、コールバックで一致を確認する(OAuthのstate検証)
 let pendingOAuthState = null;
+// 連携切れの記録ファイルを書けなかったときの代わり(このプロセスが動いている間だけ「連携切れ」を案内する)
+let googleTokenExpiredUnrecorded = false;
 
 function getGoogleCredentials() {
   return readJsonSafe(GOOGLE_CREDENTIALS_FILE, null);
@@ -244,12 +246,13 @@ function deleteGoogleToken() {
 
 // 連携が切れた記録を消す(連携し直し・解除のとき。既に無ければ何もしない)
 function clearGoogleTokenExpired() {
+  googleTokenExpiredUnrecorded = false;
   try { fs.unlinkSync(GOOGLE_TOKEN_EXPIRED_FILE); } catch { /* 記録が無ければ無視 */ }
 }
 
 // トークンが無く、失効の記録が残っている(利用者に連携し直しを促す状態)
 function isGoogleTokenExpired() {
-  return !getGoogleToken() && fs.existsSync(GOOGLE_TOKEN_EXPIRED_FILE);
+  return !getGoogleToken() && (googleTokenExpiredUnrecorded || fs.existsSync(GOOGLE_TOKEN_EXPIRED_FILE));
 }
 
 // Googleのトークンエンドポイントへ POST する。失敗時は label 付きのエラーを投げる
@@ -290,7 +293,13 @@ async function getValidAccessToken() {
     console.error('Googleアクセストークンの更新に失敗しました', error);
     if (error.status !== 400 && error.status !== 401) throw error;
     deleteGoogleToken();
-    writeJsonAtomic(GOOGLE_TOKEN_EXPIRED_FILE, { expiredAt: Date.now() });
+    // 記録は「連携切れ」の案内用。書き込みに失敗しても同期は502にせず、通常の409(連携切れ)として返す
+    try {
+      writeJsonAtomic(GOOGLE_TOKEN_EXPIRED_FILE, { expiredAt: Date.now() });
+    } catch (writeError) {
+      console.error('Google連携切れの記録に失敗しました', writeError);
+      googleTokenExpiredUnrecorded = true;
+    }
     return null;
   }
 }
@@ -387,8 +396,7 @@ async function handleSyncEntry(payload, res) {
 }
 
 function handleGoogleStatus(res) {
-  const token = getGoogleToken();
-  sendJson(res, 200, { configured: !!getGoogleCredentials(), connected: !!token, expired: !token && fs.existsSync(GOOGLE_TOKEN_EXPIRED_FILE) });
+  sendJson(res, 200, { configured: !!getGoogleCredentials(), connected: !!getGoogleToken(), expired: isGoogleTokenExpired() });
 }
 
 function handleGoogleAuthUrl(res) {

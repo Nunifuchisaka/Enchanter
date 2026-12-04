@@ -232,6 +232,7 @@ async function syncEntryToGoogle(entry) {
   if (!entry || entry.end === null || !ui.googleStatus.connected) return;
   const task = taskById(entry.taskId);
   const project = task ? projectById(task.projectId) : null;
+  const statusBefore = ui.googleStatus;
   let error = null;
   try {
     const response = await fetch('/api/calendar/sync-entry', {
@@ -258,15 +259,16 @@ async function syncEntryToGoogle(entry) {
     error = 'サーバーに接続できませんでした';
   }
   if (error) console.warn('Googleカレンダーへの同期に失敗しました', entry.id, error);
-  noteGoogleSyncResult(entry.id, error);
+  noteGoogleSyncResult(entry.id, error, ui.googleStatus !== statusBefore);
 }
 
-// 同期結果を記録し、失敗の一覧(と409による連携状態)が変わりうるときだけヘッダーと管理タブの連携カードを描き直す
-function noteGoogleSyncResult(entryId, error) {
+// 同期結果を記録し、失敗の一覧か連携状態(409による連携切れ)が変わったときだけヘッダーと管理タブの連携カードを描き直す。
+// ヘッダーの「カレンダー連携切れ」も、ページを開いたまま同期結果を受けたこの時点で出る
+function noteGoogleSyncResult(entryId, error, statusChanged = false) {
   const before = ui.googleSyncFailures;
   const rest = before.filter((failure) => failure.entryId !== entryId);
   ui.googleSyncFailures = error ? [...rest, { entryId, error, at: Date.now() }] : rest;
-  if (before.length || ui.googleSyncFailures.length) {
+  if (statusChanged || before.length || ui.googleSyncFailures.length) {
     renderRunningBox();
     renderGoogleCard();
   }

@@ -123,6 +123,9 @@ function sanitizeImages(images) {
 
 // status未設定の旧データ(done: booleanのみ)を新形式へ変換する後方互換マイグレーション
 // 恒常的なタスク(繰り返し)は状態を変えられないため、完了済みの過去分以外は未着手にそろえる
+// 恒常的なタスク(repeatあり)は状態を変えられない仕様のため、未完了なら読み込み・書き込みのたびにtodoへ正規化する。
+// 旧仕様で作業中・確認待ちだった繰り返しタスクはここで黙ってtodoに戻る(意図した移行。README「データの保存先」に明記)。
+// completedAtはdone以外では常にnullなので、この正規化で消える完了時刻はない。過去にdoneにした分はそのまま残す
 function sanitizeStatus(task) {
   const status = TASK_STATUSES.has(task.status) ? task.status : (task.done === true ? 'done' : 'todo');
   return REPEAT_VALUES.has(task.repeat) && status !== 'done' ? 'todo' : status;
