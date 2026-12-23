@@ -235,19 +235,83 @@
     max-height: 68vh;
   }
 
-  .entry-item {
-    gap: 6px 10px;
+  /* タイムライン: 手入力のときは入力欄を1行目いっぱいにして、日付と時刻を次の行へ送る */
+  .tt-bar {
+    padding: 10px 10px 8px;
   }
 
-  .entry-task {
+  .tt-bar .tt-what {
+    flex-basis: 140px;
+    font-size: 16px;
+  }
+
+  .tt-bar-manual .tt-what {
     flex-basis: 100%;
-    order: 3;
   }
 
-  .entry-item .task-actions {
-    order: 4;
-    width: 100%;
+  .tt-bar-manual .tt-go {
+    margin-left: auto;
+  }
+
+  .tt-stats {
     margin-left: 0;
+    flex: 1 1 100%;
+    gap: 28px;
+  }
+
+  .tt-stat {
+    align-items: flex-start;
+  }
+
+  /* 記録の行は2段にする(1段目: タスク名と計測ボタン、2段目: 時刻と時間) */
+  .tt-entry {
+    grid-template-columns: 28px minmax(0, 1fr) auto auto;
+    gap: 2px 8px;
+  }
+
+  .tt-entry-main {
+    grid-column: 2 / span 2;
+  }
+
+  .tt-entry-actions {
+    grid-column: 4;
+    grid-row: 1 / span 2;
+  }
+
+  .tt-entry-time {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+    margin-left: -9px;
+  }
+
+  .tt-entry-dur {
+    grid-column: 3;
+    grid-row: 2;
+  }
+
+  .tt-edit-form .tt-what {
+    flex-basis: 100%;
+  }
+
+  .tlc {
+    --tlc-gutter: 44px;
+    --tlc-col-min: 96px;
+  }
+
+  .tlc-scroll {
+    max-height: 70vh;
+  }
+
+  /* 編集パネルは画面の下に固定して出す(列の横では幅が足りないため) */
+  .tlc-popover {
+    position: fixed;
+    top: auto !important;
+    bottom: 10px !important;
+    left: 10px;
+    right: 10px;
+    z-index: 40;
+    width: auto;
   }
 
   .report-controls input {

@@ -32,7 +32,7 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 | 絞り込み・並び順・タグ解析など純粋なロジック | `js/domain.js` |
 | データを変更する操作(タイマー・状態変更・削除/取り消し)、URLハッシュ | `js/mutations.js` |
 | 描画の共通部品(`esc`、選択肢、チップ、Todo/カンバン共通の絞り込みUI) | `js/render-common.js` |
-| 各タブの描画 | `js/tab-todo.js`(タスク行の⋯メニューも) / `tab-kanban.js` / `tab-timeline.js` / `tab-gantt.js` / `tab-report.js`(推移グラフ・期間の振り返りも) / `tab-manage.js` |
+| 各タブの描画 | `js/tab-todo.js`(タスク行の⋯メニューも) / `tab-kanban.js` / `tab-timeline.js`(計測バー・日ごとのリスト・週/日カレンダー。時間軸の部品はガントの1日表示と共用) / `tab-gantt.js` / `tab-report.js`(推移グラフ・期間の振り返りも) / `tab-manage.js` |
 | 画像候補(比較ボード)のデータ操作・アップロード・表示設定 | `js/image-compare.js`(mutationsの直後。CLIも読み込む) |
 | 画像候補の描画(タスク行のサムネイル・カンバンの表紙・比較ボード) | `js/view-compare.js` / `css/compare.css` |
 | CSV出力・バックアップのインポート・追加インポート | `js/export.js` |
@@ -63,6 +63,7 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 
 - イベントは`js/events.js`の**イベント種別ごとに1つの委譲リスナー**で処理する。新しいコントロールは、テンプレートに`data-action="..."`(と`data-id`など)を付け、該当リスナーの`switch`に`case`を足す。要素ごとにリスナーを付けない
 - 画像候補の比較ボードだけは全画面で重ねて表示する(`#compare-root`。`ui.compareTaskId`がある間`renderAll()`が描画し、背後の画面は`inert`にする)。キー操作は`handleCompareKey()`が他のショートカットより先に処理する
+- タイムラインのカレンダーは、ドラッグ中は再描画せずブロックのDOMを直接動かし、離したときに`setEntryTimes()`で保存する(`events.js`の`startTimelineDrag`/`updateTimelineDrag`/`finishTimelineDrag`。直前の1回は`Ctrl+Z`で戻せる)。空き時間のドラッグは保存前の下書き`ui.timelineDraft`になり、ブロックの横のパネルで追加する。カレンダーの縦スクロール位置は`renderAll()`の前後で`rememberTimelineScroll()`/`afterRenderTimeline()`が引き継ぐ。リスト/カレンダーなどの表示設定はlocalStorage(`loadTimelinePrefs`/`saveTimelinePrefs`)
 - 編集はモーダルではなくインラインフォーム。`ui.editingTask`などにidを入れると該当`render*`が行をフォームに差し替える。`clearEditing()`で全編集状態を戻してから新しい編集に入るので、編集中は常に1つだけ
 
 ### 認証なしのセキュリティモデル(必ず維持する)

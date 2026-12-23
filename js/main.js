@@ -24,9 +24,11 @@ setInterval(() => {
   document.querySelectorAll('[data-warning-since]').forEach((element) => {
     element.hidden = now - Number(element.dataset.warningSince) < LONG_TIMER_WARNING_MS;
   });
+  // data-live-scaleは、同時に計測中の記録が複数ある合計(タイムラインの日・週の合計)を進める倍率
   document.querySelectorAll('[data-live-since]').forEach((element) => {
-    element.textContent = fmtClock(now - Number(element.dataset.liveSince));
+    element.textContent = fmtClock((now - Number(element.dataset.liveSince)) * (Number(element.dataset.liveScale) || 1));
   });
+  tickTimeline(now);
   updateDocumentTitle(now);
 }, 1000);
 

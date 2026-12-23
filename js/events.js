@@ -422,9 +422,13 @@ document.addEventListener('click', (event) => {
       deleteSubtask(id, element.dataset.subtaskId);
       return;
     case 'edit-entry':
+      // カレンダーでブロックをドラッグし終えた直後のクリックは、編集を開く操作ではない
+      if (Date.now() < suppressEntryClickUntil) return;
       clearEditing();
       ui.editingEntry = id;
-      break;
+      renderAll();
+      focusTimelineField('.tt-edit-form input[name="startTime"], .tt-edit-form input[name="start"]');
+      return;
     case 'restore-trash':
       restoreTrashItem(id);
       break;
@@ -433,6 +437,7 @@ document.addEventListener('click', (event) => {
       const entries = data.entries.filter((entry) => entry.id === id);
       rememberDeletion([], entries);
       data.entries = data.entries.filter((entry) => entry.id !== id);
+      if (ui.editingEntry === id) clearEditing();
       save();
       removeEntriesFromGoogle(entries);
       break;
@@ -489,16 +494,66 @@ document.addEventListener('click', (event) => {
       exportBackupWithImages();
       return;
     case 'tl-shift':
-      ui.timelineDate = addDays(ui.timelineDate, Number(element.dataset.days));
+      clearEditing();
+      ui.timelineDate = addDays(ui.timelineDate, Number(element.dataset.days) || 0);
       break;
     case 'tl-today':
+      clearEditing();
       ui.timelineDate = todayStr();
+      break;
+    case 'tl-view':
+    case 'tl-span':
+    case 'tl-mode': {
+      // リスト/カレンダー、日/週、タイマー/手入力の切り替え(ブラウザに記憶する)
+      const key = { 'tl-view': 'timelineView', 'tl-span': 'timelineSpan', 'tl-mode': 'timelineMode' }[action];
+      const value = action === 'tl-mode' ? element.dataset.mode : element.dataset.value;
+      if (!TIMELINE_PREF_VALUES[key].includes(value)) return;
+      clearEditing();
+      ui[key] = value;
+      saveTimelinePrefs();
+      if (action !== 'tl-mode') break;
+      renderAll();
+      focusTimelineField('.tt-bar-form .tt-what');
+      return;
+    }
+    case 'tl-zoom': {
+      const zoom = ui.timelineZoom + Number(element.dataset.delta);
+      if (!TIMELINE_PREF_VALUES.timelineZoom.includes(zoom)) return;
+      ui.timelineZoom = zoom;
+      saveTimelinePrefs();
+      break;
+    }
+    case 'tl-toggle-group': {
+      const key = element.dataset.key;
+      ui.timelineExpanded = ui.timelineExpanded.includes(key)
+        ? ui.timelineExpanded.filter((item) => item !== key)
+        : [...ui.timelineExpanded, key];
+      break;
+    }
+    case 'tl-add-on':
+      // その日の記録を手入力で足す(上の入力欄を手入力に切り替えて日付を入れる。切り替えは記憶しない)
+      if (!HASH_DATE_RE.test(element.dataset.day || '')) return;
+      clearEditing();
+      ui.timelineDate = element.dataset.day;
+      ui.timelineMode = 'manual';
+      renderAll();
+      focusTimelineField('.tt-bar-form .tt-what');
+      return;
+    case 'tl-open-day':
+      // カレンダーの日付の見出しから、その日だけの表示へ
+      if (!HASH_DATE_RE.test(element.dataset.day || '')) return;
+      clearEditing();
+      ui.timelineDate = element.dataset.day;
+      ui.timelineSpan = 'day';
+      saveTimelinePrefs();
       break;
     case 'review-open-day':
       // 振り返りの「記録のない平日」から、その日のタイムラインを開いて記録を足せるようにする
       if (/^\d{4}-\d{2}-\d{2}$/.test(element.dataset.day || '')) {
+        clearEditing();
         ui.timelineDate = element.dataset.day;
         ui.tab = 'timeline';
+        ui.timelineMode = 'manual'; // その日の記録をすぐ手入力できるようにする(記憶はしない)
       }
       break;
     case 'gantt-shift':
@@ -656,6 +711,48 @@ document.addEventListener('change', (event) => {
 });
 
 // フォームの入力値を前後の空白を除いた文字列で取り出す
+const ENTRY_TIME_RE = /^\d{2}:\d{2}$/;
+
+// 編集フォーム(日付+開始・終了の時刻)から作業記録の開始・終了を読む。不正ならnull。
+// 入力が表示時の値のままなら元の値を使う(分単位の入力欄では秒が落ちてしまうため)
+function entryTimesFromTimeFields(entry, formData) {
+  const dateStr = String(formData.get('date') || '');
+  const startTime = String(formData.get('startTime') || '');
+  if (!HASH_DATE_RE.test(dateStr) || !ENTRY_TIME_RE.test(startTime)) return null;
+  const startUnchanged = dateStr === toDateStr(new Date(entry.start)) && startTime === fmtTime(entry.start);
+  const start = startUnchanged ? entry.start : timeToTimestamp(fromDateStr(dateStr).getTime(), startTime);
+  if (entry.end === null) return { start, end: null };
+  const endTime = String(formData.get('endTime') || '');
+  if (!ENTRY_TIME_RE.test(endTime)) return null;
+  if (startUnchanged && endTime === fmtTime(entry.end)) return { start, end: entry.end };
+  // 終了は「開始より後で最初に来るその時刻」(開始より前の時刻なら翌日)。開始と同じ分は受け付けない
+  const startMinute = Math.floor(start / MS_PER_MINUTE) * MS_PER_MINUTE;
+  let end = timeToTimestamp(fromDateStr(toDateStr(new Date(start))).getTime(), endTime);
+  if (end === startMinute) return null;
+  if (end < startMinute) end += MS_PER_DAY;
+  return { start, end };
+}
+
+// 編集フォーム(開始・終了の日時)から作業記録の開始・終了を読む。24時間以上の記録で使う。不正ならnull
+function entryTimesFromDateTimeFields(entry, formData) {
+  const readTime = (name, original) => {
+    const value = String(formData.get(name));
+    const currentValue = `${toDateStr(new Date(original))}T${fmtTime(original)}`;
+    return value === currentValue ? original : new Date(value).getTime();
+  };
+  const start = readTime('start', entry.start);
+  const end = entry.end === null ? null : readTime('end', entry.end);
+  if (!Number.isFinite(start) || (end !== null && (!Number.isFinite(end) || end <= start))) return null;
+  return { start, end };
+}
+
+// タイムラインの入力欄へフォーカスを移す(再描画の後に呼ぶ)
+function focusTimelineField(selector) {
+  if (typeof document.querySelector !== 'function') return;
+  const field = document.querySelector(selector);
+  if (field) field.focus({ preventScroll: true });
+}
+
 function trimmedField(formData, name) {
   return String(formData.get(name)).trim();
 }
@@ -776,39 +873,70 @@ document.addEventListener('submit', (event) => {
       task.subtasks.push({ id: uid(), title, done: false });
       break;
     }
+    case 'tl-start': {
+      // 計測バー: 候補から選んだタスク(無ければ入力した名前で新しく作る)の計測を始める
+      const text = trimmedField(formData, 'task');
+      if (!text) return;
+      const origin = centerOf(form);
+      const found = findTaskByPick(text);
+      if (found && runningEntryForTask(found.id)) {
+        alert('このタスクはすでに計測中です');
+        return;
+      }
+      if (found && found.status === 'done') {
+        alert('完了済みのタスクです。Todoタブで未完了に戻してから計測してください');
+        return;
+      }
+      if (startTimer((found || createQuickTask(text)).id)) celebrate('start', origin);
+      return; // 保存と再描画はstartTimerが行う
+    }
     case 'add-entry': {
-      const taskId = formData.get('taskId');
-      const dayStart = fromDateStr(ui.timelineDate).getTime();
-      const start = timeToTimestamp(dayStart, String(formData.get('start')));
-      let end = timeToTimestamp(dayStart, String(formData.get('end')));
+      // 手入力の追加(計測バーの手入力・カレンダーの空き時間)。日付が無ければ表示中の日に入れる
+      const dateStr = String(formData.get('date') || ui.timelineDate);
+      const startTime = String(formData.get('start') || '');
+      const endTime = String(formData.get('end') || '');
+      if (!HASH_DATE_RE.test(dateStr) || !ENTRY_TIME_RE.test(startTime) || !ENTRY_TIME_RE.test(endTime)) return;
+      const text = String(formData.get('task') || '').trim();
+      const task = formData.get('taskId')
+        ? taskById(formData.get('taskId'))
+        : findTaskByPick(text) || (text ? createQuickTask(text) : null);
+      if (!task) return;
+      const dayStart = fromDateStr(dateStr).getTime();
+      const start = timeToTimestamp(dayStart, startTime);
+      let end = timeToTimestamp(dayStart, endTime);
       if (end <= start) end += MS_PER_DAY; // 日をまたぐ場合
-      const newEntry = { id: uid(), taskId, start, end };
+      const newEntry = { id: uid(), taskId: task.id, start, end };
       data.entries.push(newEntry);
       syncEntry = newEntry;
+      ui.timelineDate = dateStr; // 追加した記録が見える期間を表示する
+      clearEditing();
       break;
     }
     case 'save-entry': {
       const entry = entryById(id);
       if (!entry) return;
-      // 入力が表示時の値のままなら元の値を使う(分単位の入力欄では秒が落ちてしまうため)
-      const readTime = (name, original) => {
-        const value = String(formData.get(name));
-        const currentValue = `${toDateStr(new Date(original))}T${fmtTime(original)}`;
-        return value === currentValue ? original : new Date(value).getTime();
-      };
-      const start = readTime('start', entry.start);
-      const end = entry.end === null ? null : readTime('end', entry.end);
-      if (!Number.isFinite(start) || (end !== null && (!Number.isFinite(end) || end <= start))) {
-        alert('終了日時は開始日時より後にしてください');
+      // タスクの付け替え(空欄のままなら変えない)
+      const taskText = String(formData.get('task') || '').trim();
+      const picked = taskText ? findTaskByPick(taskText) : null;
+      if (taskText && !picked) {
+        alert('タスクが見つかりません。候補から選んでください');
         return;
       }
-      if (end === null && start > Date.now()) {
+      const times = formData.get('startTime') != null
+        ? entryTimesFromTimeFields(entry, formData)
+        : entryTimesFromDateTimeFields(entry, formData);
+      if (!times) {
+        alert('終了は開始より後にしてください');
+        return;
+      }
+      if (times.end === null && times.start > Date.now()) {
         alert('開始時刻は現在時刻より前にしてください');
         return;
       }
-      entry.start = start;
-      entry.end = end;
-      if (end !== null) syncEntry = entry;
+      if (picked) entry.taskId = picked.id;
+      entry.start = times.start;
+      entry.end = times.end;
+      if (entry.end !== null) syncEntry = entry;
       clearEditing();
       break;
     }
@@ -886,6 +1014,159 @@ document.addEventListener('submit', (event) => {
   if (celebration) celebrate(celebration.kind, celebration.origin, celebration.detail);
 });
 
+/* ----- タイムライン(カレンダー)のドラッグ ----- */
+
+// ドラッグで動かすときの刻み(分)
+const TIMELINE_SNAP_MIN = 5;
+// クリックだけで作る記録の長さ(分)と、開始位置をそろえる刻み(分)
+const TIMELINE_CLICK_MIN = 30;
+const TIMELINE_CLICK_SNAP_MIN = 15;
+// ドラッグを終えた直後は、同じ操作で発火するクリック(編集を開く)を無視する
+let suppressEntryClickUntil = 0;
+
+// カレンダーの列の中での縦位置 → その日の0時からの分(0〜1440に収める)
+function calendarMinuteAt(column, clientY) {
+  const rect = column.getBoundingClientRect();
+  const minute = ((clientY - rect.top) / rect.height) * MINUTES_PER_DAY;
+  return Math.max(0, Math.min(MINUTES_PER_DAY, minute));
+}
+
+// 空き時間(記録を作る)・ブロック(移動)・ブロックの上下の端(開始・終了の変更)のドラッグを始める
+function startTimelineDrag(event, element) {
+  const kind = element.dataset.actionPointer.slice('tlc-'.length); // create | move | resize-start | resize-end
+  const column = element.closest('.tlc-col');
+  if (!column) return;
+  if (kind === 'create') {
+    // 記録や編集パネルの上から始まった操作は対象外
+    if (event.target.closest('.tlc-block, .tlc-popover')) return;
+    // 編集パネルを開いているときに空き時間を押したら、閉じるだけにする
+    if (ui.editingEntry || ui.timelineDraft) {
+      clearEditing();
+      renderAll();
+      return;
+    }
+  }
+  const entry = kind === 'create' ? null : entryById(element.dataset.id);
+  if (kind !== 'create' && !entry) return;
+  event.preventDefault();
+  timelineDrag = {
+    kind,
+    element,
+    column,
+    block: kind === 'create' ? null : element.closest('.tlc-block'),
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    started: false,
+    dayStart: fromDateStr(column.dataset.day).getTime(),
+    anchorMin: calendarMinuteAt(column, event.clientY),
+    minuteHeight: column.getBoundingClientRect().height / MINUTES_PER_DAY,
+    entryId: entry ? entry.id : null,
+    origStart: entry ? entry.start : null,
+    origEnd: entry ? entry.end : null,
+    result: null,
+  };
+  element.setPointerCapture(event.pointerId);
+}
+
+// ドラッグ中の位置から、作業記録の新しい開始・終了と、表示する列を求める
+function timelineDragResult(drag, event) {
+  const snapMs = TIMELINE_SNAP_MIN * MS_PER_MINUTE;
+  const minuteMs = (minute) => drag.dayStart + roundToStep(minute, TIMELINE_SNAP_MIN) * MS_PER_MINUTE;
+  if (drag.kind === 'create') {
+    const current = calendarMinuteAt(drag.column, event.clientY);
+    let start = minuteMs(Math.min(drag.anchorMin, current));
+    let end = minuteMs(Math.max(drag.anchorMin, current));
+    if (end - start < snapMs) end = start + snapMs;
+    const dayEnd = drag.dayStart + MS_PER_DAY;
+    if (end > dayEnd) [start, end] = [dayEnd - snapMs, dayEnd];
+    return { column: drag.column, start, end };
+  }
+  if (drag.kind === 'move') {
+    // 横方向は、ポインターのある日の列へ移す
+    const column = [...document.querySelectorAll('.tlc-col')].find((item) => {
+      const rect = item.getBoundingClientRect();
+      return event.clientX >= rect.left && event.clientX < rect.right;
+    }) || drag.column;
+    const dayDelta = Math.round((fromDateStr(column.dataset.day).getTime() - drag.dayStart) / MS_PER_DAY);
+    const deltaMs = ((event.clientY - drag.startY) / drag.minuteHeight) * MS_PER_MINUTE;
+    const start = roundToStep(drag.origStart + dayDelta * MS_PER_DAY + deltaMs, snapMs);
+    return { column, start, end: start + (drag.origEnd - drag.origStart) };
+  }
+  const pointed = minuteMs(calendarMinuteAt(drag.column, event.clientY));
+  if (drag.kind === 'resize-end') {
+    return { column: drag.column, start: drag.origStart, end: Math.max(pointed, drag.origStart + snapMs) };
+  }
+  // 開始の変更。計測中(終了なし)は現在時刻より前まで
+  const limit = (drag.origEnd === null ? Date.now() : drag.origEnd) - snapMs;
+  return { column: drag.column, start: Math.min(pointed, limit), end: drag.origEnd };
+}
+
+function updateTimelineDrag(event) {
+  const drag = timelineDrag;
+  if (!drag.started) {
+    // 4px未満の移動はクリック扱いにする
+    if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) <= 4) return;
+    drag.started = true;
+    if (drag.kind === 'create') {
+      drag.block = document.createElement('div');
+      drag.block.className = 'tlc-block tlc-draft';
+      drag.block.innerHTML = '<span class="tlc-block-meta"></span>';
+      drag.column.appendChild(drag.block);
+    }
+    drag.block.classList.add('dragging');
+  }
+  const result = timelineDragResult(drag, event);
+  drag.result = result;
+  // ドラッグ中は再描画せず、ブロックの位置と時刻の表示だけを動かす
+  const block = drag.block;
+  if (block.parentElement !== result.column) result.column.appendChild(block);
+  const columnStart = fromDateStr(result.column.dataset.day).getTime();
+  const visibleEnd = result.end === null ? Date.now() : result.end;
+  const top = Math.max(0, ((result.start - columnStart) / MS_PER_DAY) * 100);
+  const bottom = Math.min(100, ((visibleEnd - columnStart) / MS_PER_DAY) * 100);
+  block.style.top = `${top}%`;
+  block.style.height = `${Math.max(0, bottom - top)}%`;
+  const meta = block.querySelector('.tlc-block-meta');
+  if (meta) meta.textContent = `${fmtTime(result.start)}–${result.end === null ? '計測中' : fmtTime(result.end)}`;
+}
+
+// カレンダーのドラッグを終える。commitがtrueなら結果を保存する(空き時間なら追加パネルを開く)
+function finishTimelineDrag(event, commit) {
+  if (!timelineDrag || event.pointerId !== timelineDrag.pointerId) return;
+  const drag = timelineDrag;
+  timelineDrag = null;
+  if (drag.element.hasPointerCapture(drag.pointerId)) drag.element.releasePointerCapture(drag.pointerId);
+  if (drag.kind === 'create') {
+    if (drag.block) drag.block.remove();
+    if (!commit) return;
+    let range = drag.started ? drag.result : null;
+    if (!range) {
+      // クリックだけなら、その位置から30分の枠を作る
+      const startMin = Math.min(
+        Math.floor(drag.anchorMin / TIMELINE_CLICK_SNAP_MIN) * TIMELINE_CLICK_SNAP_MIN,
+        MINUTES_PER_DAY - TIMELINE_CLICK_MIN
+      );
+      const start = drag.dayStart + startMin * MS_PER_MINUTE;
+      range = { start, end: start + TIMELINE_CLICK_MIN * MS_PER_MINUTE };
+    }
+    clearEditing();
+    ui.timelineDraft = { start: range.start, end: range.end };
+    renderAll();
+    focusTimelineField('.tlc-popover .tt-what');
+    return;
+  }
+  if (!drag.started) return; // 動かさずに離したら、クリック(編集を開く)として処理される
+  suppressEntryClickUntil = Date.now() + 100;
+  const entry = entryById(drag.entryId);
+  const result = drag.result;
+  // 計測中かどうかがドラッグ中に変わっていたら(他の画面で停止したなど)反映しない
+  if (commit && entry && result && (entry.end === null) === (result.end === null)) {
+    setEntryTimes(entry, result.start, result.end);
+  }
+  renderAll();
+}
+
 document.addEventListener('pointerdown', (event) => {
   const element = event.target.closest('[data-action-pointer]');
   if (!element || event.button !== 0) return;
@@ -903,6 +1184,10 @@ document.addEventListener('pointerdown', (event) => {
       started: false,
     };
     element.setPointerCapture(event.pointerId);
+    return;
+  }
+  if (element.dataset.actionPointer.startsWith('tlc-')) {
+    startTimelineDrag(event, element);
     return;
   }
   if (element.dataset.actionPointer === 'kanban-drag') {
@@ -945,6 +1230,10 @@ document.addEventListener('pointerdown', (event) => {
 });
 
 document.addEventListener('pointermove', (event) => {
+  if (timelineDrag && event.pointerId === timelineDrag.pointerId) {
+    updateTimelineDrag(event);
+    return;
+  }
   if (todoGroupDrag && event.pointerId === todoGroupDrag.pointerId) {
     const dx = event.clientX - todoGroupDrag.startX;
     const dy = event.clientY - todoGroupDrag.startY;
@@ -1019,6 +1308,7 @@ function finishGanttDrag(event, commit) {
     const newStart = Math.max(0, Math.min(MINUTES_PER_DAY - duration, drag.startMin + deltaMin));
     const newEnd = newStart + duration;
     lastGanttDragUndo = snapshotPlan(task);
+    lastEntryDragUndo = null;
     task.plannedStartTime = minutesToTime(newStart);
     task.plannedEndTime = newEnd >= MINUTES_PER_DAY ? '23:59' : minutesToTime(newEnd);
     save();
@@ -1028,6 +1318,7 @@ function finishGanttDrag(event, commit) {
   const deltaDays = Math.round((event.clientX - drag.startX) / drag.dayWidth);
   if (!deltaDays) return;
   lastGanttDragUndo = snapshotPlan(task);
+  lastEntryDragUndo = null;
   task.plannedStart = addDays(task.plannedStart, deltaDays);
   task.plannedEnd = addDays(task.plannedEnd, deltaDays);
   save();
@@ -1073,11 +1364,13 @@ function finishKanbanDrag(event, commit) {
 }
 
 document.addEventListener('pointerup', (event) => {
+  finishTimelineDrag(event, true);
   finishTodoGroupDrag(event, true);
   finishKanbanDrag(event, true);
   finishGanttDrag(event, true);
 });
 document.addEventListener('pointercancel', (event) => {
+  finishTimelineDrag(event, false);
   finishTodoGroupDrag(event, false);
   finishKanbanDrag(event, false);
   finishGanttDrag(event, false);
@@ -1145,7 +1438,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z' && !isTextInput) {
-    if (undoLastGanttDrag()) event.preventDefault();
+    if (undoLastEntryDrag() || undoLastGanttDrag()) event.preventDefault();
     return;
   }
   if (event.key === 'Escape') {
@@ -1160,7 +1453,7 @@ document.addEventListener('keydown', (event) => {
       disarmTaskDelete();
       return;
     }
-    if (ui.editingTask || ui.editingEntry || ui.editingClient || ui.editingProject || ui.editingCategory) {
+    if (ui.editingTask || ui.editingEntry || ui.editingClient || ui.editingProject || ui.editingCategory || ui.timelineDraft) {
       clearEditing();
       renderAll();
     }

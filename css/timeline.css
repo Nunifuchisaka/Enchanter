@@ -1,23 +1,892 @@
-/* Enchanter: タイムラインタブ */
+/* Enchanter: タイムラインタブ(計測バー・リスト・カレンダー)と、ガント1日表示と共用の時間軸 */
 
-/* ---------- timeline ---------- */
+/* ---------- 計測バー ---------- */
 
-.timeline-entry-form .entry-task {
-  flex-basis: 100%;
+.tt-bar {
+  padding: 12px 16px 10px;
 }
 
-.timeline-entry-form label {
+.tt-bar-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tt-what {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.tt-bar .tt-what {
+  min-height: 48px;
+  font-size: 17px;
+  font-weight: 600;
+  border-color: transparent;
+  background: transparent;
+}
+
+.tt-bar .tt-what:hover {
+  background: var(--surface-2);
+}
+
+.tt-bar .tt-what:focus {
+  background: var(--surface);
+  border-color: var(--accent);
+}
+
+.tt-what::placeholder {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+.tt-time-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-faint);
+}
+
+/* 計測開始(▶)・記録の追加(＋)の丸いボタン */
+.tt-go {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 17px;
+  padding-left: 3px;
+  box-shadow: 0 8px 18px var(--focus-ring);
+  transition: background var(--transition-fast), transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.tt-go:hover {
+  background: var(--accent-hover);
+  box-shadow: 0 10px 24px var(--focus-ring);
+  transform: scale(1.04);
+}
+
+.tt-go:active {
+  transform: scale(0.97);
+}
+
+.tt-go-add {
+  font-size: 24px;
+  padding-left: 0;
+}
+
+.tt-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tt-mode-btn {
+  width: 30px;
+  height: 23px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 13px;
+  padding: 0;
+}
+
+.tt-mode-btn:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.tt-mode-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.tt-hint {
+  margin-top: 8px;
+  padding: 0 12px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+/* ---------- ツールバー ---------- */
+
+.tt-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.tt-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px 6px;
+  flex-wrap: wrap;
+}
+
+.tt-range {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 8px 0 4px;
+  white-space: nowrap;
+}
+
+.tt-range-name {
+  font-size: 19px;
+  letter-spacing: -0.01em;
+}
+
+.tt-range-dates {
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-range-dates:first-child {
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.tt-date-input {
+  min-height: 38px;
+  padding: 6px 9px;
+}
+
+.tt-stats {
+  display: flex;
+  gap: 22px;
+  margin-left: auto;
+}
+
+.tt-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.25;
+}
+
+.tt-stat-label {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-faint);
+  letter-spacing: 0.04em;
+}
+
+.tt-clock {
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-stat .tt-clock {
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.tt-view-tools {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 切り替えボタンのまとまり(リスト/カレンダー、日/週、拡大・縮小) */
+.tt-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.tt-seg-btn {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-sub);
+  font-weight: 650;
+  white-space: nowrap;
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.tt-seg-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.tt-seg-btn.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.tt-seg-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---------- プロジェクト別の内訳 ---------- */
+
+.tt-break {
+  margin-bottom: 14px;
+}
+
+.tt-break-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+.tt-break-seg {
+  min-width: 3px;
+}
+
+.tt-break-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.tt-break-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tt-break-item b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-break-pct {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-main > .plan-day-row {
+  margin-bottom: 4px;
+}
+
+/* ---------- リスト表示 ---------- */
+
+.tt-day {
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.tt-day-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 16px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.tt-day.is-today .tt-day-head {
+  background: var(--accent-soft);
+}
+
+.tt-day-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-right: auto;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.tt-day-title b {
+  font-size: 15px;
+}
+
+.tt-day-title b + .tt-day-date {
+  color: var(--text-sub);
+  font-weight: 500;
+}
+
+.tt-day-total {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.tt-day-empty {
+  padding: 16px;
+  color: var(--text-faint);
+}
+
+.tt-entries {
+  list-style: none;
+}
+
+.tt-entry {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto 78px auto;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 54px;
+  padding: 7px 8px 7px 14px;
+  border-bottom: 1px solid var(--border);
+  transition: background var(--transition-fast);
+}
+
+.tt-entry:last-child {
+  border-bottom: none;
+}
+
+/* 左端の色の帯 = プロジェクトの色 */
+.tt-entry::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--tt-color, transparent);
+}
+
+.tt-entry:hover,
+.tt-entry:focus-within {
+  background: var(--accent-softer);
+}
+
+.tt-child {
+  background: var(--surface-2);
+}
+
+.tt-child::before {
+  opacity: 0.45;
+}
+
+.tt-count {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-sub);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-count:hover,
+.tt-group.expanded .tt-count {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tt-count-none {
+  border: none;
+  background: none;
+}
+
+.tt-entry-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+}
+
+.tt-entry-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tt-entry-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.tt-entry-time {
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.tt-entry-time:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.tt-other-day {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.tt-entry-dur {
+  text-align: right;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.tt-entry.running .tt-entry-dur {
+  color: var(--accent);
+}
+
+.tt-entry-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tt-play {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0 0 0 2px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 13px;
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.tt-play:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.tt-stop {
+  padding-left: 0;
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.tt-stop:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+.tt-play-none {
+  width: 36px;
+  flex: 0 0 36px;
+}
+
+/* 削除は、行にポインターを乗せたとき(キーボードではフォーカス時)だけ濃く見せる */
+.tt-entry-del {
+  opacity: 0.25;
+}
+
+.tt-entry:hover .tt-entry-del,
+.tt-entry-del:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tt-entry-del {
+    opacity: 0.7;
+  }
+}
+
+/* 編集フォーム(リストの行・カレンダーのパネルで共用) */
+.tt-editing {
+  display: block;
+  padding: 12px 14px;
+  background: var(--accent-softer);
+}
+
+.tt-edit-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.tt-edit-times,
+.tt-edit-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.tt-edit-times label {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+}
+
+.tt-running-tag {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* ---------- カレンダー表示 ---------- */
+
+.tlc {
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+  --tlc-gutter: 54px;
+  --tlc-col-min: 112px;
+}
+
+.tlc-scroll {
+  position: relative;
+  overflow: auto;
+  max-height: max(420px, calc(100vh - 300px));
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.tlc-head,
+.tlc-body {
+  display: grid;
+  grid-template-columns: var(--tlc-gutter) repeat(var(--tlc-days), minmax(var(--tlc-col-min), 1fr));
+  min-width: calc(var(--tlc-gutter) + var(--tlc-days) * var(--tlc-col-min));
+}
+
+.tlc-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.tlc-corner,
+.tlc-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  background: var(--surface);
+}
+
+.tlc-day-head {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas: "date dow" "date total";
+  align-items: center;
+  column-gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  text-align: left;
+  line-height: 1.25;
   min-width: 0;
 }
 
-.timeline-entry-form input {
-  min-width: 0;
-  max-width: 100%;
+.tlc-day-head:hover {
+  background: var(--surface-2);
 }
+
+.tlc-single .tlc-day-head {
+  cursor: default;
+}
+
+.tlc-date {
+  grid-area: date;
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tlc-dow {
+  grid-area: dow;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-sub);
+}
+
+.tlc-day-total {
+  grid-area: total;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.tlc-day-head.is-today {
+  background: var(--accent-soft);
+}
+
+.tlc-day-head.is-today .tlc-date,
+.tlc-day-head.is-today .tlc-dow {
+  color: var(--accent);
+}
+
+.tlc-body {
+  height: calc(var(--tlc-hour) * 24);
+}
+
+.tlc-hour {
+  position: relative;
+  height: var(--tlc-hour);
+}
+
+.tlc-hour span {
+  position: absolute;
+  top: -8px;
+  right: 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.tlc-hour:first-child span {
+  display: none;
+}
+
+/* 1時間ごとの線と、30分の薄い線 */
+.tlc-col {
+  --tlc-half: color-mix(in srgb, var(--border) 45%, transparent);
+  position: relative;
+  border-left: 1px solid var(--border);
+  background-image:
+    linear-gradient(to bottom, var(--border) 1px, transparent 1px),
+    linear-gradient(to bottom, transparent calc(var(--tlc-hour) / 2), var(--tlc-half) calc(var(--tlc-hour) / 2), var(--tlc-half) calc(var(--tlc-hour) / 2 + 1px), transparent calc(var(--tlc-hour) / 2 + 1px));
+  background-size: 100% var(--tlc-hour);
+  cursor: cell;
+}
+
+.tlc-col.is-today {
+  background-color: var(--accent-softer);
+}
+
+.tlc-block {
+  --tlc-color: var(--text-faint);
+  position: absolute;
+  z-index: 1;
+  min-height: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 6px;
+  overflow: hidden;
+  border: none;
+  border-left: 3px solid var(--tlc-color);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tlc-color) 22%, var(--surface));
+  box-shadow: 0 0 0 1px var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.tlc-block[data-action-pointer] {
+  cursor: grab;
+}
+
+.tlc-block:hover {
+  z-index: 2;
+  background: color-mix(in srgb, var(--tlc-color) 34%, var(--surface));
+}
+
+.tlc-block-title {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.tlc-block-meta {
+  flex-shrink: 0;
+  color: var(--text-sub);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 短い記録は1行(タスク名だけ)にする */
+.tlc-block-short {
+  justify-content: center;
+  padding-top: 0;
+  padding-bottom: 0;
+  font-size: 11px;
+}
+
+.tlc-block-short .tlc-block-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tlc-block-short .tlc-block-meta {
+  display: none;
+}
+
+/* 計測中: 斜めの縞と、伸びていく下端の点線 */
+.tlc-block.running {
+  border-bottom: 2px dashed var(--tlc-color);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--tlc-color) 14%, transparent) 8px 16px);
+}
+
+.tlc-block.is-editing,
+.tlc-block.dragging {
+  z-index: 5;
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow);
+}
+
+.tlc-block.dragging {
+  left: 1px !important;
+  width: calc(100% - 3px) !important;
+  cursor: grabbing;
+  opacity: 0.92;
+  transition: none;
+}
+
+/* 保存前の記録(空き時間をドラッグ・クリックして作った枠) */
+.tlc-block.tlc-draft {
+  --tlc-color: var(--accent);
+  left: 1px;
+  width: calc(100% - 3px);
+  z-index: 5;
+  border: 2px dashed var(--accent);
+  background: var(--accent-soft);
+  box-shadow: none;
+  pointer-events: none;
+}
+
+.tlc-draft .tlc-block-meta {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* 開始・終了を変えるつまみ(ブロックの上下の端) */
+.tlc-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.tlc-handle-start {
+  top: 0;
+}
+
+.tlc-handle-end {
+  bottom: 0;
+}
+
+.tlc-block-short .tlc-handle {
+  height: 4px;
+}
+
+/* 現在時刻の線 */
+.tlc-now {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--danger);
+  pointer-events: none;
+}
+
+.tlc-now::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+/* ブロックの横に出す編集パネル */
+.tlc-popover {
+  position: absolute;
+  z-index: 8;
+  width: 304px;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  cursor: default;
+}
+
+.tlc-popover-right {
+  left: calc(100% + 6px);
+}
+
+.tlc-popover-left {
+  right: calc(100% + 6px);
+}
+
+.tlc-popover-inside {
+  right: 12px;
+}
+
+.tlc-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.tlc-popover .tt-edit-form {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.tlc-popover .tt-what {
+  flex: none;
+  width: 100%;
+}
+
+.tlc-popover .tt-edit-times input[type="date"] {
+  flex: 1 1 100%;
+}
+
+.tlc-popover .tt-time-range {
+  flex: 1;
+}
+
+.tlc-popover .tt-time-range input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- 時間軸(ガントの1日表示) ---------- */
 
 .tl-header {
   display: flex;
@@ -35,17 +904,6 @@
 
 .tl-total {
   color: var(--text-sub);
-}
-
-.tl-summary {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.tl-summary .chip b {
-  font-variant-numeric: tabular-nums;
 }
 
 .timeline-wrap {
@@ -90,11 +948,6 @@
 .tl-lanes {
   position: relative;
   border-left: 1px solid var(--border);
-}
-
-.tl-lane {
-  position: relative;
-  width: 34px;
 }
 
 .tl-block {
@@ -154,43 +1007,4 @@
 .tl-block-project {
   opacity: 0.8;
   font-size: 10px;
-}
-
-
-.entry-list {
-  list-style: none;
-  margin-top: 16px;
-}
-
-.entry-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 8px;
-  border-bottom: 1px solid var(--border);
-  flex-wrap: wrap;
-  border-radius: var(--radius-sm);
-  transition: background var(--transition-fast);
-}
-
-.entry-item:hover,
-.entry-item:focus-within {
-  background: var(--surface-2);
-}
-
-.entry-item:last-child {
-  border-bottom: none;
-}
-
-
-.entry-dur {
-  font-weight: 600;
-  white-space: nowrap;
-  min-width: 70px;
-}
-
-.entry-task {
-  flex: 1;
-  min-width: 120px;
-  word-break: break-word;
 }
