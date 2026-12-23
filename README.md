@@ -6,7 +6,7 @@
 
 ### 方法1: Node.jsで起動(推奨・依存パッケージなし)
 
-Windowsは `start.cmd`、Mac/Linuxは `start.command` をダブルクリック(または実行)するだけです。サーバーが起動し、ブラウザで http://localhost:8787 が開きます。
+Windowsは `start.cmd`、Mac/Linuxは `start.command` をダブルクリック(または実行)するだけです。サーバーが起動し、ブラウザで http://localhost:8787 が開きます。gitで取得したフォルダーで`main`ブランチのときは、起動前に最新版を自動で取り込みます(`git pull --ff-only`。手元で変更したファイルがあるなど早送りできないときは取り込まずにそのまま起動します。環境変数 `ENCHANTER_NO_UPDATE=1` で無効)。
 
 コマンドで起動する場合:
 
