@@ -257,6 +257,12 @@ document.addEventListener('click', (event) => {
   if (details && details.dataset && 'rememberOpen' in details.dataset && details.dataset.detailsKey) {
     rememberDetailsOpen(details.dataset.detailsKey, !details.open);
   }
+  // 行の「⋯」メニューは、そのメニューの外をクリックしたら閉じる
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('details.row-menu[open]').forEach((menu) => {
+      if (!menu.contains(event.target)) menu.open = false;
+    });
+  }
   const element = event.target.closest('[data-action]');
   // 削除の確認状態は、そのゴミ箱以外のどこかをクリックしたら解除する
   if (armedDeleteTaskId && !(element && element.dataset.action === 'del-task' && element.dataset.id === armedDeleteTaskId)) {
@@ -1035,6 +1041,13 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
+    const openMenu = document.querySelector('details.row-menu[open]');
+    if (openMenu) {
+      openMenu.open = false;
+      openMenu.querySelector('summary')?.focus();
+      disarmTaskDelete();
+      return;
+    }
     if (armedDeleteTaskId) {
       disarmTaskDelete();
       return;

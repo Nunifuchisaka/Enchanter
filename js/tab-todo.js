@@ -80,7 +80,8 @@ function timerResumeButton(task, lastEnded) {
   return `<button class="timer-btn resume" data-action="start-timer-from-last" data-id="${esc(task.id)}" title="${esc(title)}" aria-label="${esc(task.title)}を${time}から計測">⇤ ${time}〜</button>`;
 }
 
-function todoTimerControls(task, running, now, lastEnded) {
+// 計測ボタン(と計測中の開始時刻の編集)。計測し忘れ用の「直前の終了時刻から」は行のメニューに入れる
+function todoTimerControls(task, running, now) {
   if (task.status === 'done') return '';
   if (running && ui.editingEntry === running.id) {
     return `
@@ -97,7 +98,32 @@ function todoTimerControls(task, running, now, lastEnded) {
       ${timerStopButton(running, now)}
       <button class="btn-icon" data-action="edit-entry" data-id="${esc(running.id)}" title="開始時刻を編集" aria-label="${esc(task.title)}の開始時刻を編集">✎</button>`;
   }
-  return timerStartButton(task) + timerResumeButton(task, lastEnded);
+  return timerStartButton(task);
+}
+
+// 今日やるの切替(☆/★)。行を短くするためアイコンだけにし、意味はツールチップと読み上げで伝える
+function todayToggleButton(task) {
+  if (task.status === 'done') return '';
+  const isToday = task.todayDate === todayStr();
+  return `<button class="btn-icon today-toggle${isToday ? ' is-on' : ''}" data-action="toggle-today" data-id="${esc(task.id)}" aria-pressed="${isToday}"
+    title="${isToday ? '今日やるから外す' : '今日やるに入れる'}" aria-label="${esc(task.title)}を今日やる">${isToday ? '★' : '☆'}</button>`;
+}
+
+// 行の「⋯」メニュー。よく使う計測・今日やる以外の操作(計測し忘れ用の開始・画像候補・編集・削除)をまとめる。
+// 削除の確認中(1回目のクリック後)に再描画されても閉じないよう、そのときは開いた状態で描く
+function taskRowMenu(task, running, lastEnded) {
+  const resume = task.status !== 'done' && !running ? timerResumeButton(task, lastEnded) : '';
+  const hasImages = taskImages(task).length > 0;
+  return `
+    <details class="row-menu"${armedDeleteTaskId === task.id ? ' open' : ''}>
+      <summary class="btn-icon row-menu-toggle" title="その他の操作" aria-label="${esc(task.title)}のその他の操作">⋯</summary>
+      <div class="row-menu-list">
+        ${resume}
+        ${hasImages ? '' : `<button class="row-menu-item" data-action="compare-open" data-id="${esc(task.id)}" title="画像をこの行にドロップしても追加できます">🖼 画像候補を追加</button>`}
+        <button class="row-menu-item" data-action="edit-task" data-id="${esc(task.id)}" aria-label="${esc(task.title)}を編集">✎ 編集</button>
+        ${taskDeleteButtonHtml(task, 'row-menu-item')}
+      </div>
+    </details>`;
 }
 
 // 状態切替ボタン。恒常的なタスクは完了がないため押せない🔁表示にする(完了済みの過去分は未着手へ戻せる)
@@ -131,7 +157,6 @@ function todoTaskRow(task, now, lastEnded) {
     .reduce((sum, entry) => sum + entryDur(entry, now), 0);
   const running = runningEntryForTask(task.id);
   const statusClass = statusRowClass(task);
-  const isToday = task.todayDate === todayStr();
   return `
     <li class="task-item ${statusClass}${isDueToday(task) ? ' due-today' : ''}${isRepeatDoneNow(task) ? ' repeat-done' : ''}" data-image-drop data-id="${esc(task.id)}">
       ${statusToggle(task, statusClass)}
@@ -149,24 +174,25 @@ function todoTaskRow(task, now, lastEnded) {
         ${subtaskBlockHtml(task)}
       </div>
       <div class="task-actions">
-        ${todoTimerControls(task, running, now, lastEnded)}
-        ${task.status !== 'done' ? `<button class="btn" data-action="toggle-today" data-id="${esc(task.id)}" aria-pressed="${isToday}">${isToday ? '★ 今日やる' : '☆ 今日やる'}</button>` : ''}
-        ${compareOpenButton(task)}
-        <button class="btn-icon" data-action="edit-task" data-id="${esc(task.id)}" title="タスクを編集" aria-label="${esc(task.title)}を編集">✎</button>
-        ${taskDeleteButtonHtml(task)}
+        ${todoTimerControls(task, running, now)}
+        ${todayToggleButton(task)}
+        ${taskImages(task).length ? compareOpenButton(task) : ''}
+        ${taskRowMenu(task, running, lastEnded)}
       </div>
     </li>`;
 }
 
-// タスクの削除ボタン。1回目のクリックで確認状態(.delete-armed)になり、2回目で削除する
-function taskDeleteButtonHtml(task) {
+// タスクの削除ボタン。1回目のクリックで確認状態(.delete-armed)になり、2回目で削除する。
+// className='row-menu-item'のときは行のメニュー用に文字付きで描く
+function taskDeleteButtonHtml(task, className = 'btn-icon') {
   const entryCount = data.entries.filter((entry) => entry.taskId === task.id).length;
   const label = `${task.title}を削除`;
   const armedLabel = `もう一度クリックで「${task.title}」を削除${entryCount > 0 ? `(作業記録 ${entryCount} 件も削除)` : ''}`;
   const armed = armedDeleteTaskId === task.id;
-  return `<button class="btn-icon danger task-delete${armed ? ' delete-armed' : ''}" data-action="del-task" data-id="${esc(task.id)}"
+  const text = className === 'row-menu-item' ? '<span class="task-delete-text" aria-hidden="true">削除</span>' : '';
+  return `<button class="${className} danger task-delete${armed ? ' delete-armed' : ''}" data-action="del-task" data-id="${esc(task.id)}"
     data-label="${esc(label)}" data-armed-label="${esc(armedLabel)}"
-    title="${armed ? esc(armedLabel) : 'タスクを削除'}" aria-label="${esc(armed ? armedLabel : label)}"><span class="task-delete-icon" aria-hidden="true">🗑</span><span class="task-delete-confirm" aria-hidden="true">削除?</span></button>`;
+    title="${armed ? esc(armedLabel) : 'タスクを削除'}" aria-label="${esc(armed ? armedLabel : label)}"><span class="task-delete-icon" aria-hidden="true">🗑</span>${text}<span class="task-delete-confirm" aria-hidden="true">${text ? 'もう一度押すと削除' : '削除?'}</span></button>`;
 }
 
 // 状態ごとの節。未着手は常に出し、作業中・確認待ちは該当がある時だけ出す

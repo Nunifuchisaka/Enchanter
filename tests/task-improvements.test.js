@@ -577,7 +577,7 @@ test('todo rows and the compare board render escaped candidates, and the board o
   assert.ok(row.includes('referrerpolicy="no-referrer"'));
   assert.ok(row.includes('🏆 採用: &quot;&gt;&lt;img'));
   assert.ok(!row.includes('<img src=x'));
-  assert.ok(row.includes('compare-open-btn is-empty')); // 候補が無いタスクにも追加の入口がある
+  assert.ok(row.includes('🖼 画像候補を追加')); // 候補が無いタスクにも(行のメニューに)追加の入口がある
   assert.equal(run('renderCompareOverlay()'), '');
 
   run(`location = { hash: '#kanban?compare=t', pathname: '/', search: '' };`);
@@ -984,4 +984,26 @@ test('the trend chart has an hour axis with grid lines and value labels on the b
   assert.ok(html.includes('>30分</span>') && html.includes('>1.5h</span>'));
   // 本数が多い(31本超)ときは棒の上の値を省く
   assert.ok(!run("renderTrendChart('2026-10-01', '2026-11-30')").includes('chart-col-value'));
+});
+
+test('task rows keep timer and today in front and move resume, images, edit and delete into the row menu', () => {
+  const { run } = client();
+  run(`data.tasks = [{id:'a', title:'A', status:'todo', todayDate: todayStr()}, {id:'b', title:'B', status:'done', completedAt: 1}];
+    data.entries = [{id:'e', taskId:'a', start: Date.now() - 120000, end: Date.now() - 60000}];`);
+  const row = run("todoTaskRow(taskById('a'), Date.now(), lastEndedEntryToday())");
+  const front = row.slice(row.indexOf('task-actions'), row.indexOf('row-menu'));
+  assert.ok(front.includes('data-action="start-timer"'));
+  assert.ok(front.includes('data-action="toggle-today"') && front.includes('aria-pressed="true"') && front.includes('★'));
+  assert.ok(!front.includes('del-task') && !front.includes('start-timer-from-last'));
+  const menu = row.slice(row.indexOf('row-menu'));
+  assert.ok(menu.includes('data-action="start-timer-from-last"'));
+  assert.ok(menu.includes('data-action="edit-task"'));
+  assert.ok(menu.includes('data-action="del-task"') && menu.includes('もう一度押すと削除'));
+  assert.ok(!/<details class="row-menu" open/.test(row));
+  // 削除の確認中は再描画されてもメニューを開いたままにする
+  run("armedDeleteTaskId = 'a';");
+  assert.ok(/<details class="row-menu" open/.test(run("todoTaskRow(taskById('a'), Date.now(), null)")));
+  // 完了済みは今日やる・計測し忘れの開始を出さない
+  const done = run("todoTaskRow(taskById('b'), Date.now(), lastEndedEntryToday())");
+  assert.ok(!done.includes('toggle-today') && !done.includes('start-timer-from-last'));
 });
