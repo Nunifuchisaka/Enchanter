@@ -419,6 +419,13 @@ document.addEventListener('click', (event) => {
     case 'tl-today':
       ui.timelineDate = todayStr();
       break;
+    case 'review-open-day':
+      // 振り返りの「記録のない平日」から、その日のタイムラインを開いて記録を足せるようにする
+      if (/^\d{4}-\d{2}-\d{2}$/.test(element.dataset.day || '')) {
+        ui.timelineDate = element.dataset.day;
+        ui.tab = 'timeline';
+      }
+      break;
     case 'gantt-shift':
       ui.ganttStart = addDays(ui.ganttStart, Number(element.dataset.days));
       break;

@@ -1007,3 +1007,34 @@ test('task rows keep timer and today in front and move resume, images, edit and 
   const done = run("todoTaskRow(taskById('b'), Date.now(), lastEndedEntryToday())");
   assert.ok(!done.includes('toggle-today') && !done.includes('start-timer-from-last'));
 });
+
+test('the review card lists tasks finished in the range with estimate gaps and weekdays without records', () => {
+  const { run, listeners } = client();
+  run(`const at = (day, hour) => fromDateStr(day).getTime() + hour * 3600000;
+    data.projects = [{id:'p', name:'<Web>', color:'#123456'}];
+    data.tasks = [
+      {id:'a', title:'<b>請求</b>', status:'done', completedAt: at('2026-12-15', 18), estimateMinutes: 60, projectId:'p'},
+      {id:'b', title:'メモ', status:'done', completedAt: at('2026-12-14', 9)},
+      {id:'c', title:'先月', status:'done', completedAt: at('2026-11-30', 9)},
+      {id:'d', title:'未完了', status:'todo'}
+    ];
+    data.entries = [
+      {id:'e1', taskId:'a', start: at('2026-12-15', 9), end: at('2026-12-15', 10.5)},
+      {id:'e2', taskId:'d', start: at('2026-12-17', 9), end: at('2026-12-17', 10)}
+    ];`);
+  const rows = JSON.parse(run("JSON.stringify(reviewCompletedTasks('2026-12-14', '2026-12-20').map((row) => [row.task.id, row.actualMs, row.diffMs]))"));
+  assert.deepEqual(rows, [['b', 0, null], ['a', 5400000, 1800000]]);
+  // 12/14〜12/20の平日のうち、記録があるのは15日と17日だけ
+  assert.deepEqual(JSON.parse(run("JSON.stringify(reviewUnrecordedWeekdays('2026-12-14', '2026-12-20'))")), ['2026-12-14', '2026-12-16', '2026-12-18']);
+  // 未来の日は候補にしない
+  assert.deepEqual(JSON.parse(run("JSON.stringify(reviewUnrecordedWeekdays(addDays(todayStr(), 1), addDays(todayStr(), 7)))")), []);
+  const html = run("renderReviewCard('2026-12-14', '2026-12-20')");
+  assert.ok(html.includes('完了 <strong>2</strong>件'));
+  assert.ok(html.includes('+30分'));
+  assert.ok(html.includes('&lt;b&gt;請求&lt;/b&gt;') && html.includes('&lt;Web&gt;'));
+  assert.ok(html.includes('data-action="review-open-day" data-day="2026-12-16"'));
+  assert.ok(run("ui.reportFrom = '2026-12-14'; ui.reportTo = '2026-12-20'; renderReport()").includes('期間の振り返り'));
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'review-open-day', day: '2026-12-16' } }) } });
+  assert.equal(run('ui.tab'), 'timeline');
+  assert.equal(run('ui.timelineDate'), '2026-12-16');
+});

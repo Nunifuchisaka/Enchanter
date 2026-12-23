@@ -266,3 +266,50 @@
   padding-left: 44px;
   color: var(--text-sub);
 }
+
+/* ---------- 期間の振り返り ---------- */
+
+.review-summary {
+  margin: 4px 0 16px;
+  color: var(--text-sub);
+}
+
+.review-summary strong {
+  color: var(--text);
+  font-size: 1.1em;
+}
+
+.review-sep {
+  margin: 0 8px;
+  color: var(--text-faint);
+}
+
+.review-project {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.review-over {
+  color: var(--danger);
+}
+
+.review-card .chart-title {
+  margin-top: 18px;
+}
+
+.review-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.review-day {
+  cursor: pointer;
+  border: 1px solid var(--border);
+}
+
+.review-day:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}

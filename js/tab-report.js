@@ -328,6 +328,77 @@ function estimateRowsHtml() {
   }).join('');
 }
 
+/* ----- 振り返り(期間内に完了したタスク・計測し忘れの候補) ----- */
+
+// 期間内に完了したタスクと、その全期間の実績・見積との差(完了が古い順)
+function reviewCompletedTasks(fromStr, toStr, now = Date.now()) {
+  const { start, end } = reportRangeMs(fromStr, toStr);
+  const actualByTask = new Map();
+  for (const entry of data.entries) {
+    actualByTask.set(entry.taskId, (actualByTask.get(entry.taskId) || 0) + entryDur(entry, now));
+  }
+  return data.tasks
+    .filter((task) => task.status === 'done' && Number.isFinite(task.completedAt) && task.completedAt >= start && task.completedAt < end)
+    .sort((a, b) => a.completedAt - b.completedAt)
+    .map((task) => {
+      const actualMs = actualByTask.get(task.id) || 0;
+      const estimateMs = task.estimateMinutes ? task.estimateMinutes * MS_PER_MINUTE : null;
+      return { task, actualMs, estimateMs, diffMs: estimateMs === null ? null : actualMs - estimateMs };
+    });
+}
+
+// 計測し忘れの候補: 期間内(今日まで)の平日で、作業記録が1件もない日
+function reviewUnrecordedWeekdays(fromStr, toStr, now = Date.now()) {
+  const lastDay = toStr < todayStr() ? toStr : todayStr();
+  const days = [];
+  for (let day = fromStr; day <= lastDay; day = addDays(day, 1)) {
+    const weekday = fromDateStr(day).getDay();
+    if (weekday === 0 || weekday === 6) continue;
+    const { start, end } = reportRangeMs(day, day);
+    if (!data.entries.some((entry) => overlapMs(entry, start, end, now) > 0)) days.push(day);
+  }
+  return days;
+}
+
+function fmtSignedDur(ms) {
+  return `${ms > 0 ? '+' : ms < 0 ? '−' : '±'}${fmtDur(Math.abs(ms))}`;
+}
+
+function renderReviewCard(fromStr, toStr) {
+  const completed = reviewCompletedTasks(fromStr, toStr);
+  const missing = reviewUnrecordedWeekdays(fromStr, toStr);
+  const estimated = completed.filter((row) => row.estimateMs !== null);
+  const totalDiff = estimated.reduce((sum, row) => sum + row.diffMs, 0);
+  const summary = [
+    `完了 <strong>${completed.length}</strong>件`,
+    estimated.length ? `見積との差 <strong>${fmtSignedDur(totalDiff)}</strong>(見積のある${estimated.length}件)` : '',
+    `記録のない平日 <strong>${missing.length}</strong>日`,
+  ].filter(Boolean).join('<span class="review-sep">・</span>');
+  const completedRows = completed.map(({ task, actualMs, estimateMs, diffMs }) => `<tr>
+      <td>${esc(fmtShortDate(toDateStr(new Date(task.completedAt))))}</td>
+      <td>${esc(task.title)}${task.projectId && projectById(task.projectId) ? ` <span class="review-project">${esc(projectLabel(task.projectId))}</span>` : ''}</td>
+      <td class="num">${fmtDur(actualMs)}</td>
+      <td class="num">${estimateMs === null ? '—' : fmtDur(estimateMs)}</td>
+      <td class="num${diffMs > 0 ? ' review-over' : ''}">${diffMs === null ? '—' : fmtSignedDur(diffMs)}</td>
+    </tr>`).join('');
+  const missingChips = missing.map((day) => {
+    const label = `${fmtShortDate(day)}(${WEEKDAY_LABELS[fromDateStr(day).getDay()]})`;
+    return `<button class="chip review-day" data-action="review-open-day" data-day="${esc(day)}" title="タイムラインでこの日を開いて記録を追加">${esc(label)}</button>`;
+  }).join('');
+  return `
+    <div class="card review-card">
+      <h2>🔍 期間の振り返り</h2>
+      <p class="review-summary">${summary}</p>
+      <h3 class="chart-title">✅ 完了したタスク</h3>
+      ${completed.length ? `<div class="report-table-wrap"><table class="report-table">
+        <thead><tr><th>完了日</th><th>タスク</th><th class="num">実績</th><th class="num">見積</th><th class="num">差</th></tr></thead>
+        <tbody>${completedRows}</tbody></table></div>
+        <p class="chart-note">※ 実績は期間にかかわらず、そのタスクの全期間の累計です</p>` : '<p class="empty">この期間に完了したタスクはありません</p>'}
+      <h3 class="chart-title">🕳 計測し忘れの候補(記録のない平日)</h3>
+      ${missing.length ? `<div class="review-days">${missingChips}</div>` : '<p class="empty">記録のない平日はありません</p>'}
+    </div>`;
+}
+
 function renderReport() {
   const tree = buildReportTree(ui.reportFrom, ui.reportTo);
   const grandTotal = [...tree.values()].reduce((sum, clientNode) => sum + clientNode.total, 0);
@@ -363,6 +434,7 @@ function renderReport() {
           </table>
         </div>` : '<p class="empty">この期間の作業記録はありません</p>'}
     </div>
+    ${renderReviewCard(ui.reportFrom, ui.reportTo)}
     <div class="card">
       <h2>プロジェクト別 見積と実績</h2>
       <p class="task-meta">見積を設定したタスクのみ、全期間の累計で比較します（上の日付範囲とは独立）。未完了・繰り返しタスクも含むため、差は最終的な見積誤差とは限りません。</p>
