@@ -96,9 +96,10 @@ function fmtAxisTick(ms) {
   return minutes < 60 ? `${minutes}分` : `${+(minutes / 60).toFixed(1)}h`;
 }
 
-// 棒の上に出す短い値(時間単位・小数1桁)
+// 棒の上に出す短い値(1時間未満は分、それ以上は時間・小数1桁。目盛りと同じ書き方)
 function fmtBarValue(ms) {
-  return `${+(ms / MS_PER_HOUR).toFixed(1)}h`;
+  const minutes = Math.round(ms / 60000);
+  return minutes < 60 ? `${minutes}分` : `${+(ms / MS_PER_HOUR).toFixed(1)}h`;
 }
 
 // 日別/週別の推移バーチャート。左に時間の目盛り、背景に目盛り線、棒の上に値(本数が多いときは省く)
