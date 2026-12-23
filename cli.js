@@ -26,9 +26,9 @@ const HELP = `Enchanter CLI (サーバー不要。起動中の画面には数秒
 詳細  show <id>
 追加  add <タイトル> [オプション]
 編集  edit <id> [--title 新タイトル] [オプション]   値に - を渡すと消去
-状態  status <id> <todo|wip|review|done>   / done <id>   (完了で計測停止・繰り返し次回分を生成)
+状態  status <id> <todo|wip|review|done>   / done <id>   (完了で計測停止。恒常的なタスク(-r)は変更不可)
 今日  pin <id>  (☆今日やるの切替)
-計測  start <id> / stop [id] (省略で全停止) / running
+計測  start <id> [--last 直前の計測の終了時刻から(今日の分のみ。計測し忘れ用)] / stop [id] (省略で全停止) / running
 記録  log <id> <開始> <終了>   例: log ab12 10:00 11:30 / log ab12 11/5T10:00 11/5T12:00
 小項  sub <id> <タイトル> / subdone <id> <番号>
 画像  img <id>  (画像候補の一覧) / img <id> add <画像ファイル|フォルダ|URL>...
@@ -53,7 +53,7 @@ const VALUE_OPTIONS = {
   t: 'tags', tags: 'tags', tag: 'tags', note: 'note', l: 'links', link: 'links', unlink: 'unlink', r: 'repeat', repeat: 'repeat', title: 'title',
   q: 'query', s: 'status', status: 'status', n: 'limit', limit: 'limit', from: 'from', to: 'to',
 };
-const FLAG_OPTIONS = { a: 'all', all: 'all', done: 'doneOnly', today: 'today' };
+const FLAG_OPTIONS = { a: 'all', all: 'all', done: 'doneOnly', today: 'today', last: 'fromLast' };
 
 class CliError extends Error {}
 const fail = (message) => { throw new CliError(message); };
@@ -101,7 +101,7 @@ function loadLogic(rawData) {
     syncEntryToGoogle = (entry) => { if (entry && entry.end !== null) __synced.push(entry); };`, context);
   const logic = vm.runInContext(`({
     get data() { return data; }, uid, taskById, projectById, clientById, categoryById, runningEntries,
-    runningEntryForTask, startTimer, stopTimer, stopAllTimers, setTaskStatus, compareActiveTasks,
+    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, isStatusLocked, canChangeStatus, canRevertToTodo, resetLockedStatus, compareActiveTasks,
     taskImages, imageLabel, addTaskImages, toggleImageMark, togglePickImage, removeTaskImage,
     parseTags, parseLinks, parseLevel, parseEstimate, planLabel, isOverdue, isDueToday, todayStr, toDateStr,
     fromDateStr, addDays, entryDur, overlapMs, reportRangeMs, timeToTimestamp, googleEventTitle,
@@ -253,6 +253,7 @@ function applyTaskOptions(L, task, options) {
   if (options.repeat !== undefined) {
     if (!isClear(options.repeat) && !['daily', 'weekly', 'monthly'].includes(options.repeat)) fail(`繰り返しは daily/weekly/monthly: ${options.repeat}`);
     task.repeat = isClear(options.repeat) ? null : options.repeat;
+    L.resetLockedStatus(task);
   }
   if (options.start !== undefined || options.end !== undefined) applyPlan(L, task, options);
 }
@@ -440,11 +441,16 @@ const COMMANDS = {
   status(L, { positional }) {
     const task = findTask(L, positional[0]);
     const status = STATUS_ALIASES[positional[1]] || fail(`状態は todo|wip|review|done: ${positional[1] || ''}`);
-    const before = L.data.tasks.length;
+    // すでに指定の状態なら(恒常的なタスクでも)要求は満たされているので、ロックの判定より先に、何も書き込まずに正常終了する
+    if (task.status === status) return { changed: false, output: taskLine(L, task) };
+    // エラーの文言は、そのタスクで実際にできること(完了済みの過去分なら未着手へ戻すことだけ)に合わせる
+    if (!L.canChangeStatus(task, status)) {
+      fail(L.canRevertToTodo(task)
+        ? `恒常的なタスク(繰り返し)は、完了から未着手へ戻すことだけできます: ${task.title}`
+        : `恒常的なタスク(繰り返し)は状態を変えられません: ${task.title}`);
+    }
     const changed = L.setTaskStatus(task, status);
-    const lines = [taskLine(L, task)];
-    if (L.data.tasks.length > before) lines.push(`next ${taskLine(L, L.data.tasks.at(-1))}`);
-    return { changed, output: lines.join('\n') };
+    return { changed, output: taskLine(L, task) };
   },
 
   done: (L, { positional }) => COMMANDS.status(L, { positional: [positional[0], 'done'] }),
@@ -456,10 +462,14 @@ const COMMANDS = {
     return { changed: true, output: taskLine(L, task) };
   },
 
-  start(L, { positional }) {
+  start(L, { positional, options }) {
     const task = findTask(L, positional[0]);
     if (task.status === 'done') fail('完了済みのタスクは計測できません');
     if (L.runningEntryForTask(task.id)) return { output: `計測中です ${taskLine(L, task)}` };
+    if (options.fromLast) {
+      if (!L.startTimerFromLastEnd(task.id)) fail('今日終了した計測がないため遡れません');
+      return { changed: true, output: `${taskLine(L, task)} (${fmtDateTime(L, L.runningEntryForTask(task.id).start).slice(11)}から)` };
+    }
     L.startTimer(task.id);
     return { changed: true, output: taskLine(L, task) };
   },
@@ -502,7 +512,7 @@ const COMMANDS = {
     if (end.ms > Date.now()) fail('未来の時刻は記録できません');
     const entry = { id: L.uid(), taskId: task.id, start: start.ms, end: end.ms };
     L.data.entries.push(entry);
-    if (task.status === 'todo') task.status = 'in_progress';
+    if (task.status === 'todo' && !L.isStatusLocked(task)) task.status = 'in_progress';
     // 画面と同じく、終了が確定した作業記録はGoogleカレンダーへ同期する
     return { changed: true, synced: [entry], output: `logged ${entry.id} ${fmtDateTime(L, entry.start)}-${fmtDateTime(L, entry.end).slice(11)} ${dur(entry.end - entry.start)} ${task.title}` };
   },

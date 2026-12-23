@@ -54,18 +54,65 @@ test('add works without a server and stores sanitized fields; ls prints one line
   }
 });
 
-test('done stops the timer and creates the next repeat like the UI does', () => {
+test('done stops the timer like the UI does', () => {
   const dir = tempDataDir(SAMPLE);
   try {
-    assert.equal(cli(dir, 'edit', 'aaa111', '-r', 'weekly', '--start', '2099-01-01').code, 0);
     assert.match(cli(dir, 'start', 'aaa111').out, /in_progress .*▶$/);
     const done = cli(dir, 'done', 'aaa111');
     assert.equal(done.code, 0, done.err);
-    assert.match(done.out, /\nnext \S+ todo 既存 2099\/1\/8$/);
     const data = readFile(dir);
     assert.equal(data.entries.length, 1);
     assert.notEqual(data.entries[0].end, null);
     assert.equal(data.tasks.find((task) => task.id === 'aaa111').status, 'done');
+    assert.equal(data.tasks.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('recurring tasks keep their status: status/done fail, start and log do not advance it', () => {
+  const dir = tempDataDir(SAMPLE);
+  try {
+    assert.equal(cli(dir, 'status', 'aaa111', 'wip').code, 0);
+    // 恒常的なタスクにすると、未完了の状態は未着手に戻る
+    assert.match(cli(dir, 'edit', 'aaa111', '-r', 'weekly').out, /^aaa111 todo /);
+    const before = fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8');
+    const done = cli(dir, 'done', 'aaa111');
+    assert.equal(done.code, 1);
+    assert.match(done.err, /恒常的なタスク\(繰り返し\)は状態を変えられません/);
+    // すでに未着手なら、恒常的なタスクでも要求どおりなので正常終了する
+    assert.equal(cli(dir, 'status', 'aaa111', 'todo').code, 0);
+    assert.equal(cli(dir, 'status', 'aaa111', 'review').code, 1);
+    assert.equal(fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8'), before);
+    assert.match(cli(dir, 'start', 'aaa111').out, /^aaa111 todo .*▶$/);
+    assert.equal(cli(dir, 'log', 'aaa111', '00:00', '00:01').code, 0);
+    const data = readFile(dir);
+    assert.equal(data.tasks.find((task) => task.id === 'aaa111').status, 'todo');
+    assert.equal(data.tasks.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('finished recurring tasks: done again is a no-op, and they can only go back to todo', () => {
+  const dir = tempDataDir(SAMPLE);
+  try {
+    assert.equal(cli(dir, 'done', 'aaa111').code, 0);
+    // 完了済みのまま恒常的なタスクにすると、完了は残る
+    assert.match(cli(dir, 'edit', 'aaa111', '-r', 'weekly').out, /^aaa111 done /);
+    const before = fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8');
+    // すでに同じ状態ならロックのエラーにせず、何も書き込まずに正常終了する
+    const again = cli(dir, 'done', 'aaa111');
+    assert.equal(again.code, 0, again.err);
+    assert.equal(fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8'), before);
+    const wip = cli(dir, 'status', 'aaa111', 'wip');
+    assert.equal(wip.code, 1);
+    assert.match(wip.err, /完了から未着手へ戻すことだけできます/);
+    assert.match(cli(dir, 'status', 'aaa111', 'todo').out, /^aaa111 todo /);
+    const task = readFile(dir).tasks.find((item) => item.id === 'aaa111');
+    assert.equal(task.status, 'todo');
+    assert.equal(task.completedAt, null);
+    assert.equal(cli(dir, 'done', 'aaa111').code, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -208,5 +255,26 @@ test('img adds image files from a folder, marks and picks candidates, and reject
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test('start --last starts from the end of the last entry finished today', () => {
+  const end = Math.max(Date.now() - 15 * 60000, new Date().setHours(0, 0, 0, 0)); // 0時直後でも今日に収める
+  const dir = tempDataDir({ ...SAMPLE, entries: [{ id: 'e1', taskId: 'aaa111', start: end - 60000, end }] });
+  try {
+    const started = cli(dir, 'start', 'aaa222', '--last');
+    assert.equal(started.code, 0, started.err);
+    const running = readFile(dir).entries.find((entry) => entry.end === null);
+    assert.equal(running.taskId, 'aaa222');
+    assert.equal(running.start, end);
+    const empty = tempDataDir(SAMPLE);
+    try {
+      assert.notEqual(cli(empty, 'start', 'aaa222', '--last').code, 0);
+      assert.equal(readFile(empty).entries.length, 0);
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

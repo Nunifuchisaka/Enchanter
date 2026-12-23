@@ -468,6 +468,22 @@
   content: '✓';
 }
 
+.status-toggle.status-locked {
+  border-style: dashed;
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.status-toggle.status-locked:hover {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.status-toggle.status-locked::after {
+  content: '🔁';
+  font-size: 12px;
+}
+
 .task-main {
   flex: 1;
   min-width: 0;
@@ -588,6 +604,19 @@
   border-color: var(--ok);
   background: var(--ok-soft);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+}
+
+.timer-btn.resume {
+  padding: 6px 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  border-color: color-mix(in srgb, var(--ok) 30%, var(--border));
+}
+
+.timer-btn.resume:hover {
+  border-color: var(--ok);
+  background: var(--ok-soft);
 }
 
 .timer-btn.stop {

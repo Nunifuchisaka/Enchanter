@@ -307,6 +307,9 @@ document.addEventListener('click', (event) => {
     case 'start-timer':
       startTimer(id);
       return;
+    case 'start-timer-from-last':
+      startTimerFromLastEnd(id);
+      return;
     case 'stop-timer':
       stopTimer(id);
       break;
@@ -322,8 +325,7 @@ document.addEventListener('click', (event) => {
     case 'cycle-status': {
       const task = taskById(id);
       if (!task) return;
-      setTaskStatus(task, nextTaskStatus(task.status));
-      save();
+      if (setTaskStatus(task, nextTaskStatus(task.status))) save();
       break;
     }
     case 'del-task':
@@ -380,6 +382,15 @@ document.addEventListener('click', (event) => {
     case 'google-disconnect':
       disconnectGoogle();
       return;
+    case 'google-retry-sync':
+      // 同期結果はui.googleSyncFailuresに記録済みなので、描画が例外で止まっても状態は壊れない。例外はログに残して受け止める
+      retryGoogleSync()
+        .finally(renderAll)
+        .catch((error) => console.error('Googleカレンダー同期の再試行後の再描画に失敗しました', error));
+      break;
+    case 'google-dismiss-sync-failures':
+      ui.googleSyncFailures = [];
+      break;
     case 'export-report-csv':
       exportReportCsv();
       return;
@@ -606,6 +617,7 @@ document.addEventListener('submit', (event) => {
       task.projectId = formData.get('projectId') || null;
       task.categoryId = formData.get('categoryId') || null;
       task.repeat = formData.get('repeat') || null;
+      resetLockedStatus(task);
       task.estimateMinutes = parseEstimate(formData.get('estimateMinutes'));
       task.importance = parseLevel(formData.get('importance'));
       task.weight = parseLevel(formData.get('weight'));
@@ -753,8 +765,9 @@ document.addEventListener('submit', (event) => {
       return;
   }
   save();
-  renderAll();
+  // 同期は描画より先に始める(stopTimerと同じ順)。描画が例外で止まってもカレンダーへの反映は巻き添えにしない
   if (syncEntry) syncEntryToGoogle(syncEntry);
+  renderAll();
 });
 
 document.addEventListener('pointerdown', (event) => {
@@ -937,8 +950,7 @@ function finishKanbanDrag(event, commit) {
   if (!commit || !drag.started || !column) return;
   const task = taskById(drag.taskId);
   if (!task) return;
-  reorderKanbanTask(task, column.dataset.status, position.before?.dataset.id, position.after?.dataset.id);
-  save();
+  if (reorderKanbanTask(task, column.dataset.status, position.before?.dataset.id, position.after?.dataset.id)) save();
   renderAll();
 }
 
@@ -999,7 +1011,9 @@ document.addEventListener('keydown', (event) => {
     const nextIndex = currentIndex + (event.key === 'ArrowRight' ? 1 : -1);
     if (nextIndex < 0 || nextIndex >= TASK_STATUS_ORDER.length) return;
     event.preventDefault();
-    if (setTaskStatus(task, TASK_STATUS_ORDER[nextIndex])) {
+    // 完了済みの恒常的なタスクは、←で途中の状態を飛ばして未着手へ戻す
+    const nextStatus = canRevertToTodo(task) && event.key === 'ArrowLeft' ? 'todo' : TASK_STATUS_ORDER[nextIndex];
+    if (setTaskStatus(task, nextStatus)) {
       save();
       renderAll();
       const movedCard = [...document.querySelectorAll('.kanban-card')]

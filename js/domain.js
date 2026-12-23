@@ -195,39 +195,19 @@ function nextTaskStatus(status) {
   return TASK_STATUS_ORDER[(index + 1) % TASK_STATUS_ORDER.length];
 }
 
-// 繰り返しの単位ぶん予定日を先送りする(毎月は月の繰り上がりをDateに任せる)
-function shiftDateByRepeat(dateStr, repeat) {
-  const date = fromDateStr(dateStr);
-  if (repeat === 'daily') date.setDate(date.getDate() + 1);
-  else if (repeat === 'weekly') date.setDate(date.getDate() + 7);
-  else if (repeat === 'monthly') date.setMonth(date.getMonth() + 1);
-  return toDateStr(date);
+// 恒常的なタスク(繰り返し)には完了の概念がないため、状態(進行度)を変えられない
+function isStatusLocked(task) {
+  return Boolean(task.repeat);
 }
 
-// 繰り返しタスクの完了時に、次回分のタスクを生成する
-function createNextOccurrence(task) {
-  const plannedStart = task.plannedStart ? shiftDateByRepeat(task.plannedStart, task.repeat) : null;
-  const plannedEnd = task.plannedEnd ? shiftDateByRepeat(task.plannedEnd, task.repeat) : plannedStart;
-  return {
-    id: uid(),
-    title: task.title,
-    projectId: task.projectId,
-    categoryId: task.categoryId || null,
-    status: 'todo',
-    createdAt: Date.now(),
-    completedAt: null,
-    plannedStart,
-    plannedEnd,
-    plannedStartTime: task.plannedStartTime || null,
-    plannedEndTime: task.plannedEndTime || null,
-    repeat: task.repeat,
-    estimateMinutes: task.estimateMinutes || null,
-    importance: parseLevel(task.importance),
-    weight: parseLevel(task.weight),
-    note: task.note || null,
-    tags: [...(task.tags || [])],
-    links: (task.links || []).map((link) => ({ ...link })),
-  };
+// 恒常的なタスクのうち、以前の仕様で完了にした過去分(未着手へ戻すことだけできる)
+function canRevertToTodo(task) {
+  return isStatusLocked(task) && task.status === 'done';
+}
+
+// 状態をstatusへ変えられるか。恒常的なタスクは、以前の仕様で完了にした過去分を未着手へ戻すことだけ許す
+function canChangeStatus(task, status) {
+  return !isStatusLocked(task) || (canRevertToTodo(task) && status === 'todo');
 }
 
 // Todoの分類エリアの配置を整える。列数は保存された配置の列数(1〜TODO_MAX_COLUMNS、それ以外は2列)。
