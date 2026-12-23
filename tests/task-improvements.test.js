@@ -970,3 +970,18 @@ test('the filter panel remembers whether it was last opened or closed', () => {
   run("ui.todoFilterTag = ''; rememberDetailsOpen('todo-filters', true);");
   assert.equal(run("rememberedDetailsOpen('todo-filters')"), null);
 });
+
+test('the trend chart has an hour axis with grid lines and value labels on the bars', () => {
+  const { run } = client();
+  assert.deepEqual(JSON.parse(run('JSON.stringify(trendAxis(45 * 60000))')), { stepMs: 15 * 60000, axisMaxMs: 45 * 60000, tickCount: 3 });
+  assert.deepEqual(JSON.parse(run('JSON.stringify(trendAxis(5.5 * 3600000))')), { stepMs: 2 * 3600000, axisMaxMs: 6 * 3600000, tickCount: 3 });
+  run(`data.tasks = [{id:'a', title:'A', status:'todo'}];
+    const day = fromDateStr('2026-12-22').getTime();
+    data.entries = [{id:'e1', taskId:'a', start:day + 9 * 3600000, end:day + 10.5 * 3600000}];`);
+  const html = run("renderTrendChart('2026-12-21', '2026-12-23')");
+  assert.ok(html.includes('<span class="chart-col-value">1.5h</span>'));
+  assert.equal((html.match(/class="chart-grid-line"/g) || []).length, 3);
+  assert.ok(html.includes('>30分</span>') && html.includes('>1.5h</span>'));
+  // 本数が多い(31本超)ときは棒の上の値を省く
+  assert.ok(!run("renderTrendChart('2026-10-01', '2026-11-30')").includes('chart-col-value'));
+});

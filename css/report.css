@@ -103,15 +103,50 @@
   margin-bottom: 10px;
 }
 
+.chart-trend-frame {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+/* 時間の目盛り。位置(bottom)は描画時にグラフの目盛り線とそろえて指定する */
+.chart-axis {
+  position: relative;
+  flex: 0 0 36px;
+  height: 150px;
+  margin-top: 14px;
+}
+
+.chart-axis-label {
+  position: absolute;
+  right: 0;
+  transform: translateY(50%);
+  font-size: 10px;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
 .chart-trend-wrap {
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
+  padding-top: 14px; /* 一番高い棒の上の値が切れないように */
 }
 
 .chart-trend {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 2px;
   height: 150px;
+}
+
+.chart-grid-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed var(--border);
+  pointer-events: none;
 }
 
 .chart-col {
@@ -131,9 +166,22 @@
 }
 
 .chart-col-bar {
+  position: relative;
   width: 100%;
   background: var(--accent);
   border-radius: 3px 3px 0 0;
+}
+
+.chart-col-value {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--text-sub);
+  white-space: nowrap;
 }
 
 .chart-col-label {

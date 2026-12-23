@@ -79,32 +79,62 @@ function trendBuckets(fromStr, toStr) {
   return { buckets, bucketDays };
 }
 
-// 日別/週別の推移バーチャート
+// 推移グラフの目盛りの間隔(分)。目盛りが4本以内に収まる最小の間隔を選ぶ
+const TREND_TICK_STEPS_MIN = [15, 30, 60, 120, 180, 240, 300, 600, 1200, 2400, 4800, 9600];
+const TREND_TRACK_PX = 122; // .chart-col-trackの高さ
+const TREND_LABEL_PX = 28; // 棒の下の日付ラベルの領域(.chart-trendの高さ150px - TREND_TRACK_PX)
+
+function trendAxis(maxMs) {
+  const maxMin = maxMs / 60000;
+  const stepMin = TREND_TICK_STEPS_MIN.find((step) => maxMin / step <= 4) || Math.ceil(maxMin / 4 / 60) * 60;
+  const tickCount = Math.max(1, Math.ceil(maxMin / stepMin));
+  return { stepMs: stepMin * 60000, axisMaxMs: tickCount * stepMin * 60000, tickCount };
+}
+
+function fmtAxisTick(ms) {
+  const minutes = Math.round(ms / 60000);
+  return minutes < 60 ? `${minutes}分` : `${+(minutes / 60).toFixed(1)}h`;
+}
+
+// 棒の上に出す短い値(時間単位・小数1桁)
+function fmtBarValue(ms) {
+  return `${+(ms / MS_PER_HOUR).toFixed(1)}h`;
+}
+
+// 日別/週別の推移バーチャート。左に時間の目盛り、背景に目盛り線、棒の上に値(本数が多いときは省く)
 function renderTrendChart(fromStr, toStr) {
   const { buckets, bucketDays } = trendBuckets(fromStr, toStr);
   if (!buckets.length) return '';
-  const maxMs = Math.max(1, ...buckets.map((bucket) => bucket.ms));
+  const { stepMs, axisMaxMs, tickCount } = trendAxis(Math.max(1, ...buckets.map((bucket) => bucket.ms)));
   const labelStep = Math.max(1, Math.ceil(buckets.length / 10));
+  const showValues = buckets.length <= 31;
+  const tickBottom = (ms) => TREND_LABEL_PX + Math.round((ms / axisMaxMs) * TREND_TRACK_PX);
+  const ticks = Array.from({ length: tickCount }, (_, i) => (i + 1) * stepMs);
+  const gridLines = ticks.map((ms) => `<span class="chart-grid-line" style="bottom:${tickBottom(ms)}px"></span>`).join('');
+  const axisLabels = ticks.map((ms) => `<span class="chart-axis-label" style="bottom:${tickBottom(ms)}px">${fmtAxisTick(ms)}</span>`).join('');
   const cols = buckets.map((bucket, i) => {
-    const pct = bucket.ms > 0 ? Math.max((bucket.ms / maxMs) * 100, 3) : 0;
+    const pct = bucket.ms > 0 ? Math.max((bucket.ms / axisMaxMs) * 100, 3) : 0;
     const rangeEndStr = toDateStr(new Date(bucket.end - MS_PER_DAY));
     const tip = bucketDays === 1
       ? `${fmtDateJa(bucket.day)}\n${fmtDur(bucket.ms)}`
       : `${fmtShortDate(bucket.day)} 〜 ${fmtShortDate(rangeEndStr)}\n${fmtDur(bucket.ms)}`;
     const showLabel = i % labelStep === 0 || i === buckets.length - 1;
+    const value = showValues && bucket.ms > 0 ? `<span class="chart-col-value">${fmtBarValue(bucket.ms)}</span>` : '';
     return `<div class="chart-col" title="${esc(tip)}">
-      <div class="chart-col-track"><div class="chart-col-bar" style="height:${pct}%"></div></div>
+      <div class="chart-col-track"><div class="chart-col-bar" style="height:${pct}%">${value}</div></div>
       <div class="chart-col-label">${showLabel ? esc(fmtShortDate(bucket.day)) : ''}</div>
     </div>`;
   }).join('');
   return `
     <div class="chart-block">
       <h3 class="chart-title">📈 ${bucketDays === 1 ? '日別' : '週別'}の推移</h3>
-      <div class="chart-trend-wrap"><div class="chart-trend" style="min-width:${Math.max(buckets.length * 22, 100)}px">${cols}</div></div>
+      <div class="chart-trend-frame">
+        <div class="chart-axis" aria-hidden="true">${axisLabels}</div>
+        <div class="chart-trend-wrap"><div class="chart-trend" style="min-width:${Math.max(buckets.length * 22, 100)}px">${gridLines}${cols}</div></div>
+      </div>
     </div>`;
 }
 
-// 内訳バーの行。割合は全体(grandTotal)に対するもの、バーの長さは行どうしの最大値に対するもの
 function breakdownBarsHtml(rows, grandTotal) {
   const maxMs = Math.max(1, ...rows.map((row) => row.ms));
   return rows.map((row) => {
