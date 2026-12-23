@@ -437,6 +437,22 @@
   content: '✓';
 }
 
+.status-toggle.status-locked {
+  border-style: dashed;
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.status-toggle.status-locked:hover {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.status-toggle.status-locked::after {
+  content: '🔁';
+  font-size: 12px;
+}
+
 .task-main {
   flex: 1;
   min-width: 0;

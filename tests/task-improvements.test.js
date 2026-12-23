@@ -54,6 +54,152 @@ test('search includes completed tasks, notes and normalized tags; today appears 
   assert.ok(html.includes('Future task'));
 });
 
+test('recurring tasks cannot change status from the todo row, kanban or a timer start', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [
+    {id:'r1', title:'Routine', status:'todo', repeat:'daily'},
+    {id:'n1', title:'Normal', status:'todo'}
+  ];`);
+  const html = run('renderTodo()');
+  assert.ok(!html.includes('data-action="cycle-status" data-id="r1"'));
+  assert.ok(html.includes('status-locked'));
+  assert.ok(html.includes('data-action="cycle-status" data-id="n1"'));
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'r1' } }) } });
+  assert.equal(run("taskById('r1').status"), 'todo');
+  assert.equal(run("setTaskStatus(taskById('r1'), 'done')"), false);
+  assert.equal(run("reorderKanbanTask(taskById('r1'), 'in_progress', null, null)"), false);
+  assert.equal(run("reorderKanbanTask(taskById('r1'), 'todo', null, null)"), true);
+  run("startTimer('r1'); startTimer('n1');");
+  assert.equal(run("taskById('r1').status"), 'todo');
+  assert.equal(run("taskById('n1').status"), 'in_progress');
+  assert.equal(run('data.tasks.length'), 2);
+  assert.ok(run('renderKanban()').includes('aria-readonly="true"'));
+  // 読み込み時の「記録があれば作業中」も恒常的なタスクには適用しない
+  assert.equal(run('promoteStartedTasks()'), false);
+  // 作業中のタスクを恒常的にすると未着手へ戻る
+  run("taskById('n1').repeat = 'weekly'; resetLockedStatus(taskById('n1'));");
+  assert.equal(run("taskById('n1').status"), 'todo');
+});
+
+test('finished recurring tasks can only go back to todo, from the todo row, kanban or the keyboard', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [
+    {id:'d1', title:'Old routine', status:'done', completedAt:5, repeat:'daily'},
+    {id:'d2', title:'Old routine 2', status:'done', completedAt:5, repeat:'weekly'},
+    {id:'d3', title:'Old routine 3', status:'done', completedAt:5, repeat:'weekly'}
+  ]; var saves = 0; save = () => { saves++; };`);
+  // 完了から未着手以外へは動かせない
+  assert.equal(run("canChangeStatus(taskById('d1'), 'in_progress')"), false);
+  assert.equal(run("canChangeStatus(taskById('d1'), 'todo')"), true);
+  assert.equal(run("reorderKanbanTask(taskById('d1'), 'waiting_review', null, null)"), false);
+  assert.equal(run("taskById('d1').status"), 'done');
+  // Todoの状態ボタンは押せて、未着手へ戻る
+  const toggle = run("statusToggle(taskById('d1'), 'done')");
+  assert.ok(toggle.includes('data-action="cycle-status" data-id="d1"'));
+  assert.ok(!toggle.includes('disabled'));
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'd1' } }) } });
+  assert.equal(run("taskById('d1').status"), 'todo');
+  assert.equal(run("taskById('d1').completedAt"), null);
+  assert.equal(run('saves'), 1);
+  // 未着手に戻ったら再びロックされ、押しても保存しない
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'd1' } }) } });
+  assert.equal(run("taskById('d1').status"), 'todo');
+  assert.equal(run('saves'), 1);
+  // カンバンは未着手カラムへのドロップだけ受け付ける
+  assert.equal(run("reorderKanbanTask(taskById('d2'), 'todo', null, null)"), true);
+  assert.equal(run("taskById('d2').status"), 'todo');
+  // キーボードの←は途中の状態を飛ばして未着手へ戻す
+  run('document.querySelectorAll = () => [];');
+  const card = { dataset: { id: 'd3' } };
+  listeners.keydown({ key: 'ArrowLeft', target: { closest: (selector) => (selector === '.kanban-card' ? card : null), tagName: 'DIV' }, preventDefault() {} });
+  assert.equal(run("taskById('d3').status"), 'todo');
+});
+
+test('kanban arrow keys stop at the column ends and never save a locked task that cannot move', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [
+    {id:'t1', title:'Normal todo', status:'todo'},
+    {id:'t2', title:'Normal done', status:'done', completedAt:5},
+    {id:'r1', title:'Routine', status:'todo', repeat:'daily'},
+    {id:'d1', title:'Old routine', status:'done', completedAt:5, repeat:'daily'}
+  ]; var saves = 0; save = () => { saves++; }; document.querySelectorAll = () => [];`);
+  const press = (key, id) => {
+    let prevented = false;
+    const card = { dataset: { id } };
+    listeners.keydown({ key, target: { closest: (selector) => (selector === '.kanban-card' ? card : null), tagName: 'DIV' }, preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  // 両端より外へは動かさず、キー操作も奪わない
+  assert.equal(press('ArrowLeft', 't1'), false);
+  assert.equal(press('ArrowRight', 't2'), false);
+  assert.equal(press('ArrowRight', 'd1'), false);
+  assert.equal(press('ArrowLeft', 'r1'), false);
+  // 未完了の恒常的なタスクは→でも動かず、保存もしない
+  press('ArrowRight', 'r1');
+  assert.equal(run("taskById('r1').status"), 'todo');
+  assert.equal(run('saves'), 0);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(data.tasks.map((task) => task.status))")), ['todo', 'done', 'todo', 'done']);
+  // 通常のタスクは1段ずつ動いて保存する
+  press('ArrowRight', 't1');
+  assert.equal(run("taskById('t1').status"), 'in_progress');
+  assert.equal(run('saves'), 1);
+});
+
+test('kanban cards describe the arrow key only for finished recurring tasks', () => {
+  const { run } = client();
+  run(`data.tasks = [
+    {id:'d1', title:'Old routine', status:'done', completedAt:5, repeat:'daily'},
+    {id:'r1', title:'Routine', status:'todo', repeat:'daily'},
+    {id:'n1', title:'Normal', status:'done', completedAt:5}
+  ];`);
+  assert.equal(run("canRevertToTodo(taskById('d1'))"), true);
+  assert.equal(run("canRevertToTodo(taskById('r1'))"), false);
+  assert.equal(run("canRevertToTodo(taskById('n1'))"), false);
+  const card = (id) => run(`kanbanCard(taskById('${id}'))`);
+  assert.ok(card('d1').includes('aria-description="←キーで未着手へ戻せます"'));
+  assert.ok(card('d1').includes('aria-keyshortcuts="ArrowLeft"'));
+  assert.ok(!card('r1').includes('aria-description'));
+  assert.ok(!card('n1').includes('aria-description'));
+});
+
+test('dropping a recurring kanban card on a rejected column redraws without saving', () => {
+  const { run } = client();
+  run(`data.tasks = [
+    {id:'r1', title:'Routine', status:'todo', repeat:'daily'},
+    {id:'d1', title:'Old routine', status:'done', completedAt:5, repeat:'daily'}
+  ]; var saves = 0, renders = 0; save = () => { saves++; }; renderAll = () => { renders++; };
+  document.querySelectorAll = () => [];
+  kanbanDropPosition = () => ({ before: null, after: null });
+  var dropStatus = 'in_progress';
+  document.elementFromPoint = () => ({ closest: (selector) => (selector === '.kanban-column' ? { dataset: { status: dropStatus } } : null) });
+  function drop(taskId) {
+    kanbanDrag = { pointerId: 1, taskId, started: true, overColumn: null,
+      element: { classList: { remove() {} }, style: {}, hasPointerCapture: () => false } };
+    finishKanbanDrag({ pointerId: 1, clientX: 0, clientY: 0 }, true);
+  }`);
+  // 未完了の恒常的なタスクを別カラムへ / 完了済みの過去分を未着手以外へ: どちらも拒否して描き直すだけ
+  run("drop('r1'); dropStatus = 'waiting_review'; drop('d1');");
+  assert.equal(run('saves'), 0);
+  assert.equal(run('renders'), 2);
+  assert.equal(run("taskById('r1').status"), 'todo');
+  assert.equal(run("taskById('d1').status"), 'done');
+  // 完了済みの過去分を未着手カラムへ落とすのは受け付ける
+  run("dropStatus = 'todo'; drop('d1');");
+  assert.equal(run('saves'), 1);
+  assert.equal(run("taskById('d1').status"), 'todo');
+  assert.equal(run("taskById('d1').completedAt"), null);
+});
+
+test('sanitizeData puts unfinished recurring tasks back to todo and keeps finished ones', () => {
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  const tasks = sanitizeData({ tasks: [
+    { id: 'a', title: 'A', status: 'in_progress', repeat: 'daily' },
+    { id: 'b', title: 'B', status: 'done', repeat: 'daily', completedAt: 5 },
+    { id: 'c', title: 'C', status: 'waiting_review' },
+  ] }).tasks;
+  assert.deepEqual(tasks.map((task) => task.status), ['todo', 'done', 'waiting_review']);
+});
+
 test('todo group layout can be rearranged by key, saved and reset', () => {
   const { run, listeners } = client();
   const order = (html) => [...html.matchAll(/data-group-key="([a-z]+)"/g)].map((match) => match[1]);
@@ -933,6 +1079,56 @@ test('an expired Google authorization shows a reconnect warning in the header un
   assert.ok(run('googleSyncWarningHtml()').includes('カレンダー連携切れ'));
   run('ui.googleStatus = { configured: true, connected: false, expired: false };');
   assert.ok(!run('googleSyncWarningHtml()').includes('カレンダー連携切れ'));
+});
+
+test('a 409 sync result that reports an expired authorization redraws the header right away', async () => {
+  const { context, run } = client();
+  context.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: 'Google未連携です', expired: true }) });
+  run(`syncEntryToGoogle = realSyncEntryToGoogle; var headers = []; renderGoogleCard = () => {};
+    renderRunningBox = () => { headers.push(googleSyncWarningHtml()); };
+    ui.googleSyncFailures = []; ui.googleStatus = { configured: true, connected: true, expired: false };
+    data.entries = [{id:'e1', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:new Date('2020-01-01T11:00').getTime()}];`);
+  await run('syncEntryToGoogle(data.entries[0])');
+  assert.equal(run('headers.length'), 1);
+  assert.ok(run('headers[0]').includes('カレンダー連携切れ'));
+  // 失敗の一覧が空でも、連携状態が変わったら描き直す
+  run('headers = []; ui.googleSyncFailures = [];');
+  run("noteGoogleSyncResult('e2', null, true)");
+  assert.equal(run('headers.length'), 1);
+  run("noteGoogleSyncResult('e3', null)");
+  assert.equal(run('headers.length'), 1);
+});
+
+test('a rejected refresh answers 409 (expired) even if the expired marker cannot be written', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'google-credentials.json'), JSON.stringify({ client_id: 'x', client_secret: 'y' }));
+    fs.writeFileSync(path.join(dir, 'google-token.json'), JSON.stringify({ access_token: 'a', refresh_token: 'r', expiry: 0 }));
+    const store = require(path.join(root, 'store.js'));
+    const failingRequire = (id) => (id === path.join(root, 'store.js')
+      ? { ...store, writeJsonAtomic: (file, value) => {
+        if (file.endsWith('google-token-expired.json')) throw new Error('disk full');
+        return store.writeJsonAtomic(file, value);
+      } }
+      : require(id));
+    const context = vm.createContext({ require: failingRequire, console: { ...console, error() {} }, Buffer, URLSearchParams, __dirname: root, process: { env: { DATA_DIR: dir } },
+      fetch: async () => ({ ok: false, status: 400 }) });
+    vm.runInContext(fs.readFileSync(path.join(root, 'server.js'), 'utf8').replace(/server\.listen\(PORT, HOST,[\s\S]*$/, ''), context);
+    const res = { status: null, body: null, writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
+    context.res = res;
+    await vm.runInContext("handleSyncEntry({ entryId: 'e1', title: 'T', start: 1, end: 2 }, res)", context);
+    assert.equal(res.status, 409);
+    assert.equal(res.body.expired, true);
+    assert.equal(fs.existsSync(path.join(dir, 'google-token.json')), false);
+    vm.runInContext('handleGoogleStatus(res)', context);
+    assert.deepEqual(res.body, { configured: true, connected: false, expired: true });
+    // 連携を解除すると「連携切れ」の案内も消える
+    vm.runInContext('handleGoogleDisconnect({ writeHead() {}, end() {} })', context);
+    vm.runInContext('handleGoogleStatus(res)', context);
+    assert.equal(res.body.expired, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the manage card explains an expired authorization and how to stop it from expiring', () => {
