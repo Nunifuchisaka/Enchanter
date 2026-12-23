@@ -251,6 +251,12 @@ function commitTodoGroupMove(key, columnIndex, beforeKey) {
 }
 
 document.addEventListener('click', (event) => {
+  // 開閉を記憶する折りたたみ(絞り込み欄など)。クリック時点のopenは切り替わる前の値
+  const summary = event.target.closest('summary');
+  const details = summary && summary.parentElement;
+  if (details && details.dataset && 'rememberOpen' in details.dataset && details.dataset.detailsKey) {
+    rememberDetailsOpen(details.dataset.detailsKey, !details.open);
+  }
   const element = event.target.closest('[data-action]');
   // 削除の確認状態は、そのゴミ箱以外のどこかをクリックしたら解除する
   if (armedDeleteTaskId && !(element && element.dataset.action === 'del-task' && element.dataset.id === armedDeleteTaskId)) {

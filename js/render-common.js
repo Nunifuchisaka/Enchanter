@@ -237,9 +237,12 @@ function todoFilterRow() {
     ui.todoFilterMonth,
     ui.todoFilterTag,
   ].filter(Boolean).length;
-  // 絞り込み中・保存済みフィルター適用中は開いたままにする。スマホ幅では初期状態を閉じておく
-  const filtersOpen = filterCount > 0 || ui.activeFilterId ||
-    (ui.tab === 'todo' && !window.matchMedia('(max-width: 720px)').matches);
+  // 絞り込み中・保存済みフィルター適用中は開いたままにする。それ以外は利用者が最後に開閉した状態(ブラウザに記憶)、
+  // 記憶がなければTodoのPC幅だけ開いておく
+  const detailsKey = `${ui.tab}-filters`;
+  const remembered = rememberedDetailsOpen(detailsKey);
+  const filtersOpen = filterCount > 0 || ui.activeFilterId || (remembered !== null ? remembered :
+    (ui.tab === 'todo' && !window.matchMedia('(max-width: 720px)').matches));
   const fields = [
     filterField('検索（完了済みも対象）', `<input type="search" value="${esc(ui.todoSearch)}" data-action-change="todo-search" placeholder="タスク名・メモ・タグ">`),
     filterField('保存済み', `<select data-action-change="apply-saved-filter">${savedFilterOptions()}</select>`),
@@ -252,7 +255,7 @@ function todoFilterRow() {
     hasTags ? filterField('タグ', `<select data-action-change="todo-tag-filter">${tagFilterOptions(ui.todoFilterTag)}</select>`) : '',
   ].join('');
   return `
-    <details class="filter-panel" data-details-key="${ui.tab}-filters"${filtersOpen ? ' open' : ''}>
+    <details class="filter-panel" data-details-key="${detailsKey}" data-remember-open${filtersOpen ? ' open' : ''}>
       <summary class="filter-panel-heading">
         <div>
           <span class="section-eyebrow">表示条件</span>
@@ -272,4 +275,28 @@ function todoFilterRow() {
         </div>
       </div>
     </details>`;
+}
+
+/* ----- 折りたたみの開閉の記憶 ----- */
+
+// data-remember-openを付けたdetailsの開閉を、ページを開き直しても保つためにブラウザへ記憶する
+const DETAILS_PREFS_KEY = 'enchanter.detailsOpen';
+
+function rememberedDetailsOpen(key) {
+  try {
+    const value = JSON.parse(localStorage.getItem(DETAILS_PREFS_KEY) || '{}')[key];
+    return typeof value === 'boolean' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberDetailsOpen(key, open) {
+  try {
+    const prefs = JSON.parse(localStorage.getItem(DETAILS_PREFS_KEY) || '{}');
+    prefs[key] = open;
+    localStorage.setItem(DETAILS_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // 記憶できなくても(プライベートモードなど)開閉自体はそのまま動く
+  }
 }

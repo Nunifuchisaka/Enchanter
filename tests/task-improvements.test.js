@@ -950,3 +950,23 @@ test('the browser tab title shows the longest running timer and warns after 8 ho
   run('updateDocumentTitle(9 * 3600 * 1000)');
   assert.equal(run('document.title'), '⚠ ▶ 9:00 請求書 ほか1件 - Enchanter');
 });
+
+test('the filter panel remembers whether it was last opened or closed', () => {
+  const { run, listeners, context } = client();
+  const store = new Map();
+  context.localStorage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)) };
+  run("ui.tab = 'todo';");
+  assert.ok(/class="filter-panel" data-details-key="todo-filters" data-remember-open open/.test(run('renderTodo()')));
+  // 開いている絞り込み欄の見出しをクリックすると「閉じた」と記憶する
+  const details = { dataset: { detailsKey: 'todo-filters', rememberOpen: '' }, open: true };
+  listeners.click({ target: { closest: (selector) => (selector === 'summary' ? { parentElement: details } : null) } });
+  assert.equal(run("rememberedDetailsOpen('todo-filters')"), false);
+  assert.ok(/class="filter-panel" data-details-key="todo-filters" data-remember-open>/.test(run('renderTodo()')));
+  // 絞り込み中は記憶にかかわらず開く
+  run("ui.todoFilterTag = 'x';");
+  assert.ok(/data-remember-open open/.test(run('renderTodo()')));
+  // localStorageが使えなくても描画は止まらない
+  context.localStorage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+  run("ui.todoFilterTag = ''; rememberDetailsOpen('todo-filters', true);");
+  assert.equal(run("rememberedDetailsOpen('todo-filters')"), null);
+});
