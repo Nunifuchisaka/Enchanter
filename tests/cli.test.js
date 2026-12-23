@@ -312,3 +312,28 @@ test('project/client/category add create masters; add -p then finds the new proj
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('daily backups older than the keep period are pruned, keeping at least the newest 7', () => {
+  const { createStore } = require(path.join(root, 'store.js'));
+  const dir = tempDataDir(SAMPLE);
+  try {
+    const backupDir = path.join(dir, 'backups');
+    fs.mkdirSync(backupDir);
+    const days = ['2026-01-01', '2026-01-02', '2026-09-01', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'];
+    days.forEach((day) => fs.writeFileSync(path.join(backupDir, `enchanter-${day}.json`), '{}'));
+    fs.writeFileSync(path.join(backupDir, 'memo.json'), '{}');
+    const store = createStore(dir, { backupKeepDays: 90 });
+    // 2026-12-23の90日前(9/24)より古い3件が対象。ただし新しい方から7件は残すので、消えるのは1/1と1/2だけ
+    assert.deepEqual(store.pruneOldBackups(backupDir, new Date(2026, 11, 23)).sort(), ['enchanter-2026-01-01.json', 'enchanter-2026-01-02.json']);
+    assert.ok(fs.existsSync(path.join(backupDir, 'enchanter-2026-09-01.json')));
+    assert.ok(fs.existsSync(path.join(backupDir, 'memo.json')));
+    // 0は無期限
+    assert.deepEqual(createStore(dir, { backupKeepDays: 0 }).pruneOldBackups(backupDir, new Date(2030, 0, 1)), []);
+    // 書き込みのついでに古いものが消える
+    fs.writeFileSync(path.join(backupDir, 'enchanter-2000-01-01.json'), '{}');
+    store.writeData(SAMPLE);
+    assert.equal(fs.existsSync(path.join(backupDir, 'enchanter-2000-01-01.json')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
