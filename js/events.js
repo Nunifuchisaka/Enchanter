@@ -318,6 +318,10 @@ document.addEventListener('click', (event) => {
       ui.tab = element.dataset.tab;
       clearEditing();
       break;
+    case 'set-todo-columns':
+      if (!setTodoColumnCount(Number(element.dataset.columns))) return;
+      save();
+      break;
     case 'reset-todo-layout':
       data.todoLayout = null;
       save();
@@ -388,12 +392,15 @@ document.addEventListener('click', (event) => {
       clearEditing();
       ui.editingEntry = id;
       break;
-    case 'del-entry':
+    case 'del-entry': {
       if (!confirm('この作業記録を削除します。よろしいですか?')) return;
-      rememberDeletion([], data.entries.filter((entry) => entry.id === id));
+      const entries = data.entries.filter((entry) => entry.id === id);
+      rememberDeletion([], entries);
       data.entries = data.entries.filter((entry) => entry.id !== id);
       save();
+      removeEntriesFromGoogle(entries);
       break;
+    }
     case 'edit-client':
       clearEditing();
       ui.editingClient = id;
