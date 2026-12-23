@@ -98,8 +98,29 @@ function renderCompareRoot() {
   }
 }
 
+const BASE_DOCUMENT_TITLE = 'Enchanter - タスク管理';
+
+// 計測中はブラウザのタブ名に経過時間とタスク名を出す(別のタブで作業していても止め忘れに気づけるように)。
+// 複数を計測中なら一番長く続いているものを出す。8時間を超えたら⚠を付ける
+function runningDocumentTitle(now = Date.now()) {
+  const running = runningEntries();
+  if (!running.length) return BASE_DOCUMENT_TITLE;
+  const longest = running.reduce((oldest, entry) => (entry.start < oldest.start ? entry : oldest));
+  const task = taskById(longest.taskId);
+  const elapsed = fmtClock(now - longest.start).replace(/:\d\d$/, '');
+  const warning = now - longest.start >= LONG_TIMER_WARNING_MS ? '⚠ ' : '';
+  const others = running.length > 1 ? ` ほか${running.length - 1}件` : '';
+  return `${warning}▶ ${elapsed} ${task ? task.title : '(削除済みタスク)'}${others} - Enchanter`;
+}
+
+function updateDocumentTitle(now = Date.now()) {
+  const title = runningDocumentTitle(now);
+  if (document.title !== title) document.title = title;
+}
+
 // 計測中の作業を画面上部にまとめて表示する
 function renderRunningBox() {
+  updateDocumentTitle();
   const box = document.getElementById('running-box');
   const running = runningEntries();
   const pills = running.map(runningPillHtml).join('');

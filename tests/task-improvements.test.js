@@ -937,3 +937,16 @@ test('sanitizeData keeps repeatDoneOn only as a date on recurring tasks', () => 
   ] }).tasks;
   assert.deepEqual(tasks.map((task) => task.repeatDoneOn), ['2026-12-21', null, null]);
 });
+
+test('the browser tab title shows the longest running timer and warns after 8 hours', () => {
+  const { run } = client();
+  assert.equal(run('runningDocumentTitle(1000)'), 'Enchanter - タスク管理');
+  run(`data.tasks = [{id:'a', title:'請求書', status:'in_progress'}, {id:'b', title:'メール', status:'in_progress'}];
+    data.entries = [{id:'e1', taskId:'a', start:0, end:null}];`);
+  assert.equal(run('runningDocumentTitle((42 * 60 + 5) * 1000)'), '▶ 0:42 請求書 - Enchanter');
+  run("data.entries.push({id:'e2', taskId:'b', start:60000, end:null});");
+  assert.equal(run('runningDocumentTitle(2 * 3600 * 1000)'), '▶ 2:00 請求書 ほか1件 - Enchanter');
+  assert.equal(run('runningDocumentTitle(9 * 3600 * 1000)'), '⚠ ▶ 9:00 請求書 ほか1件 - Enchanter');
+  run('updateDocumentTitle(9 * 3600 * 1000)');
+  assert.equal(run('document.title'), '⚠ ▶ 9:00 請求書 ほか1件 - Enchanter');
+});
