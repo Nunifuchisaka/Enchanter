@@ -76,9 +76,16 @@ function exportEntriesCsv() {
 /* ----- 画像を含めたバックアップ ----- */
 
 // データ(タスクとゴミ箱のタスク)が参照している、サーバーに保存した画像のファイル名
-function referencedImageFiles(source) {
+// withTrashがfalseならゴミ箱のタスクは見ない
+function imageTasksOf(source, withTrash = true) {
+  const tasks = Array.isArray(source.tasks) ? source.tasks : [];
+  const trash = withTrash && Array.isArray(source.trash) ? source.trash : [];
+  return [...tasks, ...trash.flatMap((item) => (item && Array.isArray(item.tasks) ? item.tasks : []))].filter(Boolean);
+}
+
+function referencedImageFiles(source, withTrash = true) {
   const files = new Set();
-  const tasks = [...(source.tasks || []), ...(source.trash || []).flatMap((item) => item.tasks || [])];
+  const tasks = imageTasksOf(source, withTrash);
   tasks.forEach((task) => (task.images || []).forEach((image) => {
     if (image && typeof image.file === 'string' && IMAGE_FILE_PATTERN.test(image.file)) files.add(image.file);
   }));
@@ -114,12 +121,13 @@ async function exportBackupWithImages() {
 
 // 読み込むJSONにimageFilesがあれば、画像をサーバーへ保存し直し、参照しているファイル名を新しい名前に付け替える(parsedを書き換える)。
 // 保存できなかった画像は元の名前のまま残す(同じ環境なら既にある画像がそのまま表示される)
-async function restoreBackupImages(parsed) {
+// 追加インポートはゴミ箱を取り込まないので、withTrash=falseでゴミ箱のタスクの画像は保存しない
+async function restoreBackupImages(parsed, withTrash = true) {
   const imageFiles = parsed.imageFiles;
   if (!imageFiles || typeof imageFiles !== 'object' || Array.isArray(imageFiles)) return { restored: 0, failed: 0 };
   const renamed = new Map();
   let failed = 0;
-  for (const file of referencedImageFiles(parsed)) {
+  for (const file of referencedImageFiles(parsed, withTrash)) {
     const dataUrl = imageFiles[file];
     if (typeof dataUrl !== 'string' || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(dataUrl)) continue;
     try {
@@ -130,8 +138,7 @@ async function restoreBackupImages(parsed) {
       failed++;
     }
   }
-  const tasks = [...(parsed.tasks || []), ...(Array.isArray(parsed.trash) ? parsed.trash : []).flatMap((item) => (item && item.tasks) || [])];
-  tasks.forEach((task) => (task && Array.isArray(task.images) ? task.images : []).forEach((image) => {
+  imageTasksOf(parsed, withTrash).forEach((task) => (Array.isArray(task.images) ? task.images : []).forEach((image) => {
     if (image && renamed.has(image.file)) image.file = renamed.get(image.file);
   }));
   return { restored: renamed.size, failed };
@@ -236,7 +243,7 @@ function mergeImport(file) {
         return;
       }
       if (!confirm(`現在のデータはそのまま残し、次の内容を追加します。\n${lines.join('\n')}\nよろしいですか?`)) return;
-      const images = await restoreBackupImages(parsed);
+      const images = await restoreBackupImages(parsed, false);
       applyMerge(plan);
       save();
       renderAll();

@@ -16,7 +16,11 @@ setInterval(() => {
   const frozen = frozenSinceTick;
   lastTickAt = now;
   frozenSinceTick = false;
-  if (noteTickGap(previousTick, now, frozen)) renderAll();
+  // 編集中に画面全体を描き直すと入力途中の内容が消えるので、そのときは確認のバナーだけを出す
+  if (noteTickGap(previousTick, now, frozen)) {
+    if (isUserBusy()) refreshSleepBanner();
+    else renderAll();
+  }
   document.querySelectorAll('[data-warning-since]').forEach((element) => {
     element.hidden = now - Number(element.dataset.warningSince) < LONG_TIMER_WARNING_MS;
   });

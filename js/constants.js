@@ -43,7 +43,7 @@ const LEVEL_FIELDS = {
   weight: { labels: ['指定なし', '軽い', 'ふつう', '重い'], formLabel: '重さ', chipLabel: '重さ' },
 };
 
-// ゴミ箱に残す件数(日数はサーバーのstore.jsで30日)
+// ゴミ箱に残す件数と日数。実際に捨てるのはサーバー(store.jsのTRASH_MAX_ITEMS/TRASH_KEEP_MS)なので、変えるときは両方そろえる
 const TRASH_MAX_ITEMS = 50;
 const TRASH_KEEP_DAYS = 30;
 

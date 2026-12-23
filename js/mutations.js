@@ -106,7 +106,9 @@ function entriesRunningSince(from) {
 function noteTickGap(previous, now, frozen = false) {
   if (frozen || now - previous < SLEEP_GAP_MS) return false;
   if (!entriesRunningSince(previous).length) return false;
-  ui.sleepGap = ui.sleepGap ? { from: ui.sleepGap.from, to: now } : { from: previous, to: now };
+  // 前の期間の対象が(CLIで止めたなどで)もう無ければ、前の期間は捨てて新しく記録する
+  const keepPrevious = ui.sleepGap && entriesRunningSince(ui.sleepGap.from).length;
+  ui.sleepGap = keepPrevious ? { from: ui.sleepGap.from, to: now } : { from: previous, to: now };
   return true;
 }
 
