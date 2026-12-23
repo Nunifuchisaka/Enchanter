@@ -1559,3 +1559,34 @@ test('the review card lists tasks finished in the range with estimate gaps and w
   assert.equal(run('ui.tab'), 'timeline');
   assert.equal(run('ui.timelineDate'), '2026-12-16');
 });
+
+test('calendar deletes keep mappings written meanwhile and calendar tasks run one at a time', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  try {
+    const mapFile = path.join(dir, 'google-sync-map.json');
+    fs.writeFileSync(mapFile, JSON.stringify({ a: 'ev-a', b: 'ev-b' }));
+    const fetch = async (url) => {
+      // 削除の通信中に、別の操作がaを新しい予定へ付け替え、cを足したとする
+      fs.writeFileSync(mapFile, JSON.stringify({ a: 'ev-a2', b: 'ev-b', c: 'ev-c' }));
+      return { ok: true, status: 204, url };
+    };
+    const { run } = loadServerModule(dir, { fetch, console: { error() {} }, setTimeout });
+    const result = await run("deleteCalendarEvents('token', ['a', 'b', '__proto__', 'constructor'])");
+    assert.equal(result.deleted, 2);
+    // 付け替えられたaとcは残し、消したbだけを外す
+    assert.deepEqual(JSON.parse(fs.readFileSync(mapFile, 'utf8')), { a: 'ev-a2', c: 'ev-c' });
+
+    const order = await run(`(async () => {
+      const order = [];
+      const slow = enqueueCalendarTask(() => new Promise((resolve) => setTimeout(() => { order.push('delete'); resolve(); }, 30)));
+      const fast = enqueueCalendarTask(async () => { order.push('sync'); });
+      const failing = enqueueCalendarTask(async () => { throw new Error('x'); });
+      const after = enqueueCalendarTask(async () => { order.push('after'); });
+      await Promise.all([slow, fast, failing.catch(() => {}), after]);
+      return order.join();
+    })()`);
+    assert.equal(order, 'delete,sync,after');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

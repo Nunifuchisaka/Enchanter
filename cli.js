@@ -550,10 +550,11 @@ const COMMANDS = {
     const task = findTask(L, positional[0]);
     const entryCount = L.data.entries.filter((entry) => entry.taskId === task.id).length;
     L.data.tasks.splice(L.data.tasks.indexOf(task), 1);
+    const removedEntryIds = [];
     for (let i = L.data.entries.length - 1; i >= 0; i--) {
-      if (L.data.entries[i].taskId === task.id) L.data.entries.splice(i, 1);
+      if (L.data.entries[i].taskId === task.id) removedEntryIds.push(L.data.entries.splice(i, 1)[0].id);
     }
-    return { changed: true, output: `removed ${task.id} ${task.title} (作業記録${entryCount}件)` };
+    return { changed: true, removedEntryIds, output: `removed ${task.id} ${task.title} (作業記録${entryCount}件)` };
   },
 
   sum(L, { options }) {
@@ -635,27 +636,42 @@ function masterAddName(positional, noun) {
 /* ---------- Googleカレンダー同期(任意) ---------- */
 
 // 同期はGoogleの認証情報を持つサーバーが行う。サーバーが起動していなければ何もしない
-function syncEntriesViaServer(L, entries) {
-  if (!entries.length || !fs.existsSync(path.join(DATA_DIR, 'google-token.json'))) return Promise.resolve(null);
-  const post = (entry) => new Promise((resolve) => {
-    const task = L.taskById(entry.taskId);
-    const project = task ? L.projectById(task.projectId) : null;
-    const body = JSON.stringify({
-      entryId: entry.id,
-      title: L.googleEventTitle(task, project),
-      project: project ? project.name : null,
-      start: entry.start,
-      end: entry.end,
-    });
+// 起動中のサーバーへJSONをPOSTし、200ならtrue(サーバー未起動・失敗はfalse)
+function postToServer(urlPath, payload) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify(payload);
     const req = http.request({
-      host: '127.0.0.1', port: PORT, path: '/api/calendar/sync-entry', method: 'POST', timeout: 3000,
+      host: '127.0.0.1', port: PORT, path: urlPath, method: 'POST', timeout: 3000,
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'enchanter', 'Content-Length': Buffer.byteLength(body) },
     }, (res) => { res.resume(); resolve(res.statusCode === 200); });
     req.on('error', () => resolve(false));
     req.on('timeout', () => { req.destroy(); resolve(false); });
     req.end(body);
   });
+}
+
+const isGoogleConnected = () => fs.existsSync(path.join(DATA_DIR, 'google-token.json'));
+
+function syncEntriesViaServer(L, entries) {
+  if (!entries.length || !isGoogleConnected()) return Promise.resolve(null);
+  const post = (entry) => {
+    const task = L.taskById(entry.taskId);
+    const project = task ? L.projectById(task.projectId) : null;
+    return postToServer('/api/calendar/sync-entry', {
+      entryId: entry.id,
+      title: L.googleEventTitle(task, project),
+      project: project ? project.name : null,
+      start: entry.start,
+      end: entry.end,
+    });
+  };
   return Promise.all(entries.map(post)).then((results) => results.every(Boolean));
+}
+
+// 削除した作業記録に対応するカレンダーの予定を、起動中のサーバー経由で消す(画面での削除と同じ)
+function deleteEntriesViaServer(entryIds) {
+  if (!entryIds || !entryIds.length || !isGoogleConnected()) return Promise.resolve(null);
+  return postToServer('/api/calendar/delete-entries', { entryIds });
 }
 
 /* ---------- 実行 ---------- */
@@ -676,6 +692,8 @@ async function main(argv) {
   const output = [result.output];
   const syncResult = result.changed ? await syncEntriesViaServer(logic, [...synced, ...(result.synced || [])]) : null;
   if (syncResult === false) output.push('(Googleカレンダー未同期: サーバー未起動または同期失敗)');
+  const deleteResult = result.changed ? await deleteEntriesViaServer(result.removedEntryIds) : null;
+  if (deleteResult === false) output.push('(Googleカレンダーの予定は未削除: サーバー未起動または削除失敗。画面からは消せないので、必要ならカレンダーで直接消してください)');
   return output.join('\n');
 }
 

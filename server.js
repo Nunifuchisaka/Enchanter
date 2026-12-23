@@ -326,7 +326,7 @@ async function upsertCalendarEvent(accessToken, { entryId, title, project, start
     'Content-Type': 'application/json',
   };
 
-  const existingEventId = syncMap[entryId];
+  const existingEventId = Object.hasOwn(syncMap, entryId) ? syncMap[entryId] : null;
   if (existingEventId) {
     const response = await fetch(`${GOOGLE_EVENTS_URL}/${existingEventId}`, {
       method: 'PATCH',
@@ -346,8 +346,10 @@ async function upsertCalendarEvent(accessToken, { entryId, title, project, start
   const response = await fetch(GOOGLE_EVENTS_URL, { method: 'POST', headers, body: JSON.stringify(event) });
   if (!response.ok) throw new Error(`calendar create failed: ${response.status}`);
   const createdEvent = await response.json();
-  syncMap[entryId] = createdEvent.id;
-  writeJsonAtomic(GOOGLE_SYNC_MAP_FILE, syncMap);
+  // 通信の間に他の操作が対応表を書き換えていても消さないよう、書く直前に読み直して1件だけ足す
+  const latestMap = readJsonSafe(GOOGLE_SYNC_MAP_FILE, {});
+  latestMap[entryId] = createdEvent.id;
+  writeJsonAtomic(GOOGLE_SYNC_MAP_FILE, latestMap);
   return createdEvent.id;
 }
 
@@ -358,22 +360,30 @@ async function deleteCalendarEvents(accessToken, entryIds) {
   const syncMap = readJsonSafe(GOOGLE_SYNC_MAP_FILE, {});
   let deleted = 0;
   let failed = 0;
+  const removed = new Map();
   for (const entryId of entryIds) {
-    const eventId = syncMap[entryId];
+    const eventId = Object.hasOwn(syncMap, entryId) ? syncMap[entryId] : null;
     if (!eventId) continue;
     const response = await fetch(`${GOOGLE_EVENTS_URL}/${eventId}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (response.ok || response.status === 404 || response.status === 410) {
-      delete syncMap[entryId];
+      removed.set(entryId, eventId);
       deleted++;
     } else {
       console.error(`Googleカレンダーの予定削除に失敗しました: ${response.status}`);
       failed++;
     }
   }
-  if (deleted > 0) writeJsonAtomic(GOOGLE_SYNC_MAP_FILE, syncMap);
+  if (removed.size > 0) {
+    // 書く直前に読み直し、消した予定を指したままの対応だけを外す(その間に作り直された対応は残す)
+    const latestMap = readJsonSafe(GOOGLE_SYNC_MAP_FILE, {});
+    removed.forEach((eventId, entryId) => {
+      if (Object.hasOwn(latestMap, entryId) && latestMap[entryId] === eventId) delete latestMap[entryId];
+    });
+    writeJsonAtomic(GOOGLE_SYNC_MAP_FILE, latestMap);
+  }
   return { deleted, failed };
 }
 
@@ -408,6 +418,15 @@ async function handleOAuthCallback(url, res) {
   }
 }
 
+// カレンダーへの操作(作成・更新・削除)は届いた順に1つずつ行う。削除の直後に取り消して再同期しても、
+// 削除と対応表の更新が終わってから作り直すので、予定が消えたり二重にできたりしない
+let calendarQueue = Promise.resolve();
+function enqueueCalendarTask(task) {
+  const run = calendarQueue.then(task, task);
+  calendarQueue = run.catch(() => {});
+  return run;
+}
+
 async function handleSyncEntry(payload, res) {
   const { entryId, title, project, start, end } = payload;
   if (!entryId || !title || !Number.isFinite(start) || !Number.isFinite(end)) {
@@ -420,7 +439,7 @@ async function handleSyncEntry(payload, res) {
       sendJson(res, 409, { error: 'Google未連携です', expired: isGoogleTokenExpired() });
       return;
     }
-    const eventId = await upsertCalendarEvent(accessToken, { entryId, title, project, start, end });
+    const eventId = await enqueueCalendarTask(() => upsertCalendarEvent(accessToken, { entryId, title, project, start, end }));
     sendJson(res, 200, { ok: true, eventId });
   } catch (error) {
     console.error('Googleカレンダー同期に失敗しました', error);
@@ -440,7 +459,7 @@ async function handleDeleteEntries(payload, res) {
       sendJson(res, 409, { error: 'Google未連携です' });
       return;
     }
-    const result = await deleteCalendarEvents(accessToken, entryIds);
+    const result = await enqueueCalendarTask(() => deleteCalendarEvents(accessToken, entryIds));
     sendJson(res, result.failed > 0 ? 502 : 200, { ok: result.failed === 0, ...result });
   } catch (error) {
     console.error('Googleカレンダーの予定削除に失敗しました', error);
