@@ -12,7 +12,7 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 
 ## タスクの操作(登録・一覧・計測など)
 
-ユーザーに頼まれたタスク操作は`node cli.js <コマンド>`で行う。サーバーの起動は不要で、画面を開いていれば数秒で反映される。コマンド一覧と出力形式は`node cli.js help`(短い)。例: `node cli.js add 請求書を送る -p Webサイト --start tomorrow -i 2`、`node cli.js ls --today`、`node cli.js done <id>`。出力は1件1行で、先頭がid(前方一致で指定可)。
+ユーザーに頼まれたタスク操作は`node cli.js <コマンド>`で行う。サーバーの起動は不要で、画面を開いていれば数秒で反映される。コマンド一覧と出力形式は`node cli.js help`(短い)。例: `node cli.js add 請求書を送る -p Webサイト --start tomorrow -i 2`、`node cli.js ls --today`、`node cli.js done <id>`、画像候補の追加は`node cli.js img <id> add <ファイル|フォルダ>`。出力は1件1行で、先頭がid(前方一致で指定可)。
 
 ## トークンを節約するための作業ルール
 
@@ -29,16 +29,18 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 | 定数・表示名(状態・重要度・繰り返し) | `js/constants.js` |
 | 日付・時刻の計算/表示 | `js/time.js` |
 | `data`/`ui`の定義、保存(`save`)、読み込み、Google連携のクライアント側、`taskById`などの検索 | `js/state.js` |
-| 絞り込み・並び順・繰り返し生成・タグ解析など純粋なロジック | `js/domain.js` |
+| 絞り込み・並び順・タグ解析など純粋なロジック | `js/domain.js` |
 | データを変更する操作(タイマー・状態変更・削除/取り消し)、URLハッシュ | `js/mutations.js` |
 | 描画の共通部品(`esc`、選択肢、チップ、Todo/カンバン共通の絞り込みUI) | `js/render-common.js` |
 | 各タブの描画 | `js/tab-todo.js` / `tab-kanban.js` / `tab-timeline.js` / `tab-gantt.js` / `tab-report.js` / `tab-manage.js` |
+| 画像候補(比較ボード)のデータ操作・アップロード・表示設定 | `js/image-compare.js`(mutationsの直後。CLIも読み込む) |
+| 画像候補の描画(タスク行のサムネイル・カンバンの表紙・比較ボード) | `js/view-compare.js` / `css/compare.css` |
 | CSV出力・バックアップのインポート | `js/export.js` |
 | `renderAll`(画面全体の再描画)・計測中表示 | `js/render-app.js`(全タブより後に読み込む) |
 | クリック・入力・送信・ドラッグ・キーボードの処理 | `js/events.js` |
 | 経過時間の毎秒更新・`init()` | `js/main.js`(最後に読み込む) |
 | スタイル | `css/base.css`(トークン・共通部品) / `css/<タブ名>.css` / `css/responsive.css`(最後。全タブを上書き) |
-| データの検証(`sanitizeData`)・ファイルの読み書き・バックアップ・リビジョン | `store.js`(server.jsとcli.jsが共用) |
+| データの検証(`sanitizeData`)・ファイルの読み書き・バックアップ・リビジョン・画像ファイルの保存と整理 | `store.js`(server.jsとcli.jsが共用) |
 | API・静的配信・Googleカレンダー連携 | `server.js` |
 | タスク操作CLI | `cli.js`(`js/`のconstants〜mutationsをvmで読み込んで画面と同じ副作用を再利用する) |
 | テスト | `tests/task-improvements.test.js`(画面・ロジック) / `tests/static-assets.test.js`(配信) / `tests/cli.test.js`(CLI・同時編集) |
@@ -52,26 +54,28 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 - `data` — 永続化されるモデル`{ clients, categories, projects, tasks, entries, filters }`。`data/enchanter-data.json`と同じ形(詳細は`README.md`の「データ構造」)。`end: null`の`entries`は計測中で、複数タスクを同時に計測できる
 - `ui` — タブ・日付範囲・絞り込み・編集中のidなど一時的な表示状態。永続化しない
 - 更新は必ず「`data`/`ui`を直接変更 → `save()` → `renderAll()`」。`save()`は`data`全体を`PUT /api/data`し、`saveChain`で直列化される。CLIなど他の場所での変更を上書きしないよう、読み込み時のリビジョン(ファイル内容のハッシュ)を`If-Match`で送り、食い違えばサーバーが409を返して画面は最新を読み直す。画面は5秒ごとと再表示時に`/api/data/revision`を確認し、編集中でなければ外部の変更を取り込む(`checkExternalChange`)。`renderAll()`はアクティブなタブの`render*()`が返すHTML文字列で`#view`を丸ごと置き換える(仮想DOMなし)。最後に`buildHash()`の結果を`history.replaceState`でURLに反映するので、変更ごとにハッシュを更新する必要はない。`applyHash()`が`init()`と`hashchange`でハッシュを検証して`ui`へ戻す
-- `task.status`は`todo`→`in_progress`→`waiting_review`→`done`の順に巡回する(`TASK_STATUS_ORDER`)。`done`になったとき(`setTaskStatus`)だけ、計測中タイマーの停止と繰り返しタスクの次回分生成が起きる。タイマー開始で`todo`は`in_progress`になる
+- `task.status`は`todo`→`in_progress`→`waiting_review`→`done`の順に巡回する(`TASK_STATUS_ORDER`)。`done`になったとき(`setTaskStatus`)だけ計測中タイマーが止まる。タイマー開始で`todo`は`in_progress`になる。恒常的なタスク(`task.repeat`あり)は完了の概念がないため状態を変えられない(`isStatusLocked`。UI・CLIとも`setTaskStatus`で弾き、未完了なら`todo`に固定。サーバーの`sanitizeStatus`も同じ正規化をする)。例外として、以前の仕様で`done`になった過去分は`todo`へ戻すことだけ許す(`canChangeStatus`)
 - カテゴリはマスタ(`data.categories`)を`task.categoryId`で参照する。タグはマスタなしの文字列配列(`allTags()`で導出)
 
 ### イベントと編集
 
 - イベントは`js/events.js`の**イベント種別ごとに1つの委譲リスナー**で処理する。新しいコントロールは、テンプレートに`data-action="..."`(と`data-id`など)を付け、該当リスナーの`switch`に`case`を足す。要素ごとにリスナーを付けない
+- 画像候補の比較ボードだけは全画面で重ねて表示する(`#compare-root`。`ui.compareTaskId`がある間`renderAll()`が描画し、背後の画面は`inert`にする)。キー操作は`handleCompareKey()`が他のショートカットより先に処理する
 - 編集はモーダルではなくインラインフォーム。`ui.editingTask`などにidを入れると該当`render*`が行をフォームに差し替える。`clearEditing()`で全編集状態を戻してから新しい編集に入るので、編集中は常に1つだけ
 
 ### 認証なしのセキュリティモデル(必ず維持する)
 
 信頼境界は「ポートに到達できる者すべて」。
 
-- 状態変更系エンドポイント(`PUT /api/data`、`POST /api/google/disconnect`、`POST /api/calendar/sync-entry`、`POST /api/calendar/delete-entries`)は`requireCsrfHeader()`で`X-Requested-With: enchanter`を必須にしている。サーバーは`OPTIONS`に応答せずCORSヘッダーも返さないので、外部サイトからのCSRFを防げる。新しい状態変更系エンドポイントも同じチェックを入れ、クライアントの`fetch()`にも同ヘッダーを付ける
+- 状態変更系エンドポイント(`PUT /api/data`、`POST /api/images`、`POST /api/google/disconnect`、`POST /api/calendar/sync-entry`、`POST /api/calendar/delete-entries`)は`requireCsrfHeader()`で`X-Requested-With: enchanter`を必須にしている。サーバーは`OPTIONS`に応答せずCORSヘッダーも返さないので、外部サイトからのCSRFを防げる。新しい状態変更系エンドポイントも同じチェックを入れ、クライアントの`fetch()`にも同ヘッダーを付ける
 - データファイルへの書き込みは必ず`store.js`の`writeData()`(内部で`sanitizeData()`を通す)を使う。`color`・`estimateMinutes`などクライアントが`esc()`なしでHTML属性に埋め込む値はここで形式を強制している。HTML属性に描画する列挙型の項目を追加するときは、サーバー側で検証するか描画時に`esc()`する
 - 静的ファイルは`/`・`/index.html`と、`/js/`・`/css/`直下の英小文字・数字・ハイフン名のファイルだけを配信する(`staticRouteFor()`)
+- 画像候補(`POST /api/images`)は中身のバイト列で形式を判定し(`detectImageType`)、PNG/JPEG/GIF/WebP/AVIFだけを`data/images/<32桁16進>.<拡張子>`に保存する。SVGはスクリプトを含められるので受け付けない。配信(`GET /api/images/<file>`)はファイル名の形式を固定し、`nosniff`とCSP(`sandbox`)を付ける
 
 ### その他
 
 - `js/state.js`の`migrateFromLocalStorage`は旧localStorage版からの一回限りの移行。サーバー側が空のときだけ動く。利用者がいないか確認せずに削除しない
-- Googleカレンダー連携は任意機能で、Googleとの通信はすべて`server.js`(`fetch`でREST APIを直接呼ぶ)。認証情報は`data/google-credentials.json`/`google-token.json`、作業記録とイベントの対応は`google-sync-map.json`。クライアントは作業記録の`end`が確定するたびに`syncEntryToGoogle()`でfire-and-forget同期する。作業記録の削除(単体・タスク削除に伴う一括)時は`removeEntriesFromGoogle()`が`POST /api/calendar/delete-entries`で予定を消し、サーバーは`google-sync-map.json`から対応を外す。`undoDeletion()`で戻した記録は再同期され、新しい予定として作り直される。認証情報が無ければ`ui.googleStatus.configured`が`false`になり、どこでも不活性
+- Googleカレンダー連携は任意機能で、Googleとの通信はすべて`server.js`(`fetch`でREST APIを直接呼ぶ)。認証情報は`data/google-credentials.json`/`google-token.json`、作業記録とイベントの対応は`google-sync-map.json`。承認の期限切れ(400/401で更新が拒否された)は`google-token-expired.json`に記録し、再連携・解除で消す。クライアントは作業記録の`end`が確定するたびに`syncEntryToGoogle()`でfire-and-forget同期する。作業記録の削除(単体・タスク削除に伴う一括)時は`removeEntriesFromGoogle()`が`POST /api/calendar/delete-entries`で予定を消し、サーバーは`google-sync-map.json`から対応を外す。`undoDeletion()`で戻した記録は再同期され、新しい予定として作り直される。認証情報が無ければ`ui.googleStatus.configured`が`false`になり、どこでも不活性
 
 ## Claude Codeの運用指示
 

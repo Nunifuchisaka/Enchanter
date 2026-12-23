@@ -28,15 +28,37 @@ function undoDeletion() {
   restored.forEach(syncEntryToGoogle);
 }
 
-// 複数タスクの並行計測に対応(同じタスクの二重計測のみ防ぐ)
-function startTimer(taskId) {
+// 複数タスクの並行計測に対応(同じタスクの二重計測のみ防ぐ)。startは計測し忘れ用に過去の時刻を渡せる
+function startTimer(taskId, start = Date.now()) {
   if (runningEntryForTask(taskId)) return;
   const task = taskById(taskId);
   if (!task) return;
-  if (task.status === 'todo') task.status = 'in_progress';
-  data.entries.push({ id: uid(), taskId, start: Date.now(), end: null });
+  if (task.status === 'todo' && !isStatusLocked(task)) task.status = 'in_progress';
+  data.entries.push({ id: uid(), taskId, start: Math.min(start, Date.now()), end: null });
   save();
   renderAll();
+}
+
+// 計測し忘れ用: 直前に終わった作業記録(どのタスクでもよい)。
+// 前日以前から遡ると日付をまたぐ長い記録になるため今日終わった分だけを対象にし、無ければnull
+function lastEndedEntryToday(now = Date.now()) {
+  const dayStart = new Date(now);
+  dayStart.setHours(0, 0, 0, 0);
+  let latest = null;
+  for (const entry of data.entries) {
+    if (entry.end === null || entry.end > now || entry.end < dayStart.getTime()) continue;
+    if (latest === null || entry.end > latest.end) latest = entry;
+  }
+  return latest;
+}
+
+// 直前の計測の終了時刻から計測を始める。対象が無いか完了済みのタスクなら何もせずfalse
+function startTimerFromLastEnd(taskId) {
+  if (taskById(taskId)?.status === 'done') return false;
+  const start = lastEndedEntryToday()?.end ?? null;
+  if (start === null || runningEntryForTask(taskId)) return false;
+  startTimer(taskId, start);
+  return true;
 }
 
 function stopTimer(entryId) {
@@ -56,25 +78,47 @@ function stopAllTimers() {
   stopped.forEach(syncEntryToGoogle);
 }
 
-// ステータスを直接設定し、付随する副作用(完了時刻・計測停止・繰り返し次回生成)を適用する。
+// ステータスを直接設定し、付随する副作用(完了時刻・計測停止)を適用する。恒常的なタスクは完了→未着手以外は変えない。
 // 変更があればtrueを返す。save()/renderAll()は呼び出し側の責務
 function setTaskStatus(task, status) {
-  if (!TASK_STATUS_ORDER.includes(status) || task.status === status) return false;
+  if (!TASK_STATUS_ORDER.includes(status) || task.status === status || !canChangeStatus(task, status)) return false;
   task.status = status;
   task.kanbanOrder = null;
   if (status === 'done') {
     task.completedAt = Date.now();
     const running = runningEntryForTask(task.id);
     if (running) stopTimer(running.id);
-    if (task.repeat) data.tasks.push(createNextOccurrence(task));
   } else {
     task.completedAt = null;
   }
   return true;
 }
 
+// 恒常的なタスクにしたとき、完了していなければ状態を未着手に戻す(以後は変えられない)。
+// サーバー側のsanitizeStatus(store.js)も読み込み時に同じ正規化をする
+function resetLockedStatus(task) {
+  if (!isStatusLocked(task) || task.status === 'done' || task.status === 'todo') return;
+  task.status = 'todo';
+  task.completedAt = null;
+  task.kanbanOrder = null;
+}
+
+// 分類エリアを移動する。columnIndexの列のbeforeKeyの直前(nullなら末尾)に入れ、変わったらtrue
+function moveTodoGroup(key, columnIndex, beforeKey) {
+  const current = normalizeTodoLayout(data.todoLayout);
+  if (!TODO_GROUP_KEYS.includes(key) || !current[columnIndex] || key === beforeKey) return false;
+  const next = current.map((column) => column.filter((item) => item !== key));
+  const target = next[columnIndex];
+  const index = beforeKey ? target.indexOf(beforeKey) : -1;
+  target.splice(index === -1 ? target.length : index, 0, key);
+  if (JSON.stringify(next) === JSON.stringify(current)) return false;
+  data.todoLayout = next;
+  return true;
+}
+
 // カンバンで複数タスクの並び順を変える。ドロップ先の前後にあるタスクのIDで位置を決める
 function reorderKanbanTask(task, status, beforeId, afterId) {
+  if (task.status !== status && !canChangeStatus(task, status)) return false;
   const tasks = data.tasks.filter((item) => item.status === status && item.id !== task.id).sort(compareKanbanTasks);
   let index = beforeId ? tasks.findIndex((item) => item.id === beforeId) : -1;
   if (index < 0 && afterId) index = tasks.findIndex((item) => item.id === afterId) + 1;
@@ -82,6 +126,7 @@ function reorderKanbanTask(task, status, beforeId, afterId) {
   setTaskStatus(task, status);
   tasks.splice(index, 0, task);
   tasks.forEach((item, order) => { item.kanbanOrder = order; });
+  return true;
 }
 
 // 確認ダイアログは出さない。ゴミ箱の2回クリック(armTaskDelete)で確認し、取り消しバナーで戻せる
@@ -245,6 +290,8 @@ function buildHash() {
     params.set('from', ui.reportFrom);
     params.set('to', ui.reportTo);
   }
+  // 画像候補の比較ボードはどのタブの上でも開くので、再読み込みしても開き直せるよう残す
+  if (ui.compareTaskId) params.set('compare', ui.compareTaskId);
   const query = params.toString();
   return `#${ui.tab}${query ? `?${query}` : ''}`;
 }
@@ -280,6 +327,13 @@ function applyHash() {
   ui.tab = tab;
   const params = new URLSearchParams(query || '');
   const date = params.get('date');
+  const compareId = params.get('compare');
+  if (compareId && taskById(compareId)) {
+    if (ui.compareTaskId !== compareId) openCompare(compareId);
+  } else {
+    ui.compareTaskId = null;
+    ui.compareFocusId = null;
+  }
   if (tab === 'todo' || tab === 'kanban') {
     applyTodoHash(params);
   } else if (tab === 'timeline' && HASH_DATE_RE.test(date || '')) {

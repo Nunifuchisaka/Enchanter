@@ -6,7 +6,7 @@
 /* ---------- state ---------- */
 
 // 永続化されるデータ(data/enchanter-data.json と同じ形)
-let data = { clients: [], categories: [], projects: [], tasks: [], entries: [], filters: [] };
+let data = { clients: [], categories: [], projects: [], tasks: [], entries: [], filters: [], todoLayout: null };
 
 // 表示状態。永続化しない。タブごとの日付・絞り込みはURLハッシュと相互に反映する
 const ui = {
@@ -31,12 +31,21 @@ const ui = {
   editingClient: null,
   editingProject: null,
   editingCategory: null,
-  googleStatus: { configured: false, connected: false },
+  googleStatus: { configured: false, connected: false, expired: false },
+  // Googleカレンダーへの同期に失敗した作業記録 [{ entryId, error, at }](ページを開いている間のみ。成功・再試行で消える)
+  googleSyncFailures: [],
+  // 画像候補の比較ボード(js/image-compare.js)。開いているタスクのid・拡大表示中の候補のid
+  compareTaskId: null,
+  compareFocusId: null,
+  compareFilter: 'all', // all | good | hide-out
+  compareActualSize: false, // 拡大表示で画面に合わせず原寸で見る
+  compareUploading: 0,
 };
 
 // 進行中のドラッグ操作(ポインターイベントの途中経過)
 let kanbanDrag = null;
 let ganttDrag = null;
+let todoGroupDrag = null;
 // 直前のガントのドラッグ移動。Ctrl+Zで元に戻すために使う
 let lastGanttDragUndo = null;
 // 削除の取り消し履歴(ページを開いている間のみ、最大20件)
@@ -85,6 +94,7 @@ function normalizeData(raw) {
     tasks: raw.tasks || [],
     entries: raw.entries || [],
     filters: raw.filters || [],
+    todoLayout: raw.todoLayout || null,
   };
 }
 
@@ -97,7 +107,7 @@ function promoteStartedTasks() {
   const startedTaskIds = new Set(data.entries.map((entry) => entry.taskId));
   let changed = false;
   data.tasks.forEach((task) => {
-    if (task.status === 'todo' && startedTaskIds.has(task.id)) {
+    if (task.status === 'todo' && startedTaskIds.has(task.id) && !isStatusLocked(task)) {
       task.status = 'in_progress';
       changed = true;
     }
@@ -168,7 +178,7 @@ function isUserBusy() {
   );
   return Boolean(
     ui.editingTask || ui.editingEntry || ui.editingClient || ui.editingProject || ui.editingCategory ||
-    kanbanDrag || ganttDrag || typing
+    kanbanDrag || ganttDrag || todoGroupDrag || typing
   );
 }
 
@@ -216,22 +226,62 @@ function googleEventTitle(task, project) {
   return `${projectName}：${taskTitle}`;
 }
 
-// 完了した作業記録をGoogleカレンダーに反映する(未連携なら何もしない、失敗しても計測機能はブロックしない)
-function syncEntryToGoogle(entry) {
+// 完了した作業記録をGoogleカレンダーに反映する(未連携なら何もしない)。
+// 計測や保存はブロックしないが、失敗はui.googleSyncFailuresに残してヘッダーに表示する。完了時に解決するPromiseを返す
+async function syncEntryToGoogle(entry) {
   if (!entry || entry.end === null || !ui.googleStatus.connected) return;
   const task = taskById(entry.taskId);
   const project = task ? projectById(task.projectId) : null;
-  fetch('/api/calendar/sync-entry', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'enchanter' },
-    body: JSON.stringify({
-      entryId: entry.id,
-      title: googleEventTitle(task, project),
-      project: project ? project.name : null,
-      start: entry.start,
-      end: entry.end,
-    }),
-  }).catch((error) => console.warn('Googleカレンダーへの同期に失敗しました', error));
+  const statusBefore = ui.googleStatus;
+  let error = null;
+  try {
+    const response = await fetch('/api/calendar/sync-entry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'enchanter' },
+      body: JSON.stringify({
+        entryId: entry.id,
+        title: googleEventTitle(task, project),
+        project: project ? project.name : null,
+        start: entry.start,
+        end: entry.end,
+      }),
+    });
+    if (response.status === 409) {
+      // サーバー側でトークンが失効・削除された。このままだと以後の同期が黙って止まるので連携し直しを促す
+      const body = await response.json().catch(() => ({}));
+      ui.googleStatus = { ...ui.googleStatus, connected: false, expired: !!body.expired };
+      error = 'Google連携が切れています。管理タブから連携し直してください';
+    } else if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      error = `${body.error || '同期に失敗しました'}(HTTP ${response.status})`;
+    }
+  } catch {
+    error = 'サーバーに接続できませんでした';
+  }
+  if (error) console.warn('Googleカレンダーへの同期に失敗しました', entry.id, error);
+  noteGoogleSyncResult(entry.id, error, ui.googleStatus !== statusBefore);
+}
+
+// 同期結果を記録し、失敗の一覧か連携状態(409による連携切れ)が変わったときだけヘッダーと管理タブの連携カードを描き直す。
+// ヘッダーの「カレンダー連携切れ」も、ページを開いたまま同期結果を受けたこの時点で出る
+function noteGoogleSyncResult(entryId, error, statusChanged = false) {
+  const before = ui.googleSyncFailures;
+  const rest = before.filter((failure) => failure.entryId !== entryId);
+  ui.googleSyncFailures = error ? [...rest, { entryId, error, at: Date.now() }] : rest;
+  if (statusChanged || before.length || ui.googleSyncFailures.length) {
+    renderRunningBox();
+    renderGoogleCard();
+  }
+}
+
+// 同期に失敗した作業記録をまとめて送り直す(削除済み・計測中に戻った記録は一覧から外す)。
+// 一覧は先に消さず、各記録の結果でnoteGoogleSyncResultが更新する。未連携なら送れないので一覧はそのまま残す
+async function retryGoogleSync() {
+  if (!ui.googleStatus.connected) return;
+  const entries = ui.googleSyncFailures.map((failure) => entryById(failure.entryId));
+  const retryable = entries.filter((entry) => entry && entry.end !== null);
+  ui.googleSyncFailures = ui.googleSyncFailures.filter((failure) => retryable.some((entry) => entry.id === failure.entryId));
+  await Promise.all(retryable.map(syncEntryToGoogle));
 }
 
 // 削除した作業記録のGoogleカレンダー予定を削除する(未連携なら何もしない、失敗しても削除操作はブロックしない)

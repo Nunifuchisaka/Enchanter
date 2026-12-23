@@ -19,25 +19,29 @@ const { createStore } = require('./store.js');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PORT = Number(process.env.PORT) || 8787;
 // DOMに依存しない画面側のロジック(読み込み順はindex.htmlと同じ)
-const LOGIC_FILES = ['js/constants.js', 'js/time.js', 'js/state.js', 'js/domain.js', 'js/mutations.js'];
+const LOGIC_FILES = ['js/constants.js', 'js/time.js', 'js/state.js', 'js/domain.js', 'js/mutations.js', 'js/image-compare.js'];
 
 const HELP = `Enchanter CLI (サーバー不要。起動中の画面には数秒で反映)
 一覧  ls [-a 完了も] [--done] [--today] [-p プロジェクト] [-t タグ] [-q 検索語] [-s 状態] [-n 件数]
 詳細  show <id>
 追加  add <タイトル> [オプション]
 編集  edit <id> [--title 新タイトル] [オプション]   値に - を渡すと消去
-状態  status <id> <todo|wip|review|done>   / done <id>   (完了で計測停止・繰り返し次回分を生成)
+状態  status <id> <todo|wip|review|done>   / done <id>   (完了で計測停止。恒常的なタスク(-r)は変更不可)
 今日  pin <id>  (☆今日やるの切替)
-計測  start <id> / stop [id] (省略で全停止) / running
+計測  start <id> [--last 直前の計測の終了時刻から(今日の分のみ。計測し忘れ用)] / stop [id] (省略で全停止) / running
 記録  log <id> <開始> <終了>   例: log ab12 10:00 11:30 / log ab12 11/5T10:00 11/5T12:00
 小項  sub <id> <タイトル> / subdone <id> <番号>
+画像  img <id>  (画像候補の一覧) / img <id> add <画像ファイル|フォルダ|URL>...
+      img <id> pick|good|out|rm <番号> / img <id> name <番号> <名前> / img <id> note <番号> <メモ>
 削除  rm <id>  (作業記録も削除)
 集計  sum [--from 日付] [--to 日付]  (既定は今日)
 マスタ projects  (クライアント/プロジェクト/カテゴリ)
 オプション: -p プロジェクト -c カテゴリ --start 日付[T時刻] --end 日付[T時刻] -i 重要度0-3 -w 重さ0-3
   -e 見積(分) -t タグ(カンマ区切り) --note メモ -r daily|weekly|monthly
+  -l 資料リンク("URL" か "タイトル URL"。複数回可。editでは追加、-l - で全消去) --unlink 番号(editで削除)
 日付: YYYY-MM-DD, M/D, today, tomorrow, +N, -N   id/プロジェクト名は一意なら前方一致・部分一致で可
-一覧の形式: id 状態 [!重要度] タイトル [@プロジェクト] [#タグ] [予定] [実績/見積] [☆今日] [▶計測中] [小項目 済/全]`;
+一覧の形式: id 状態 [!重要度] タイトル [@プロジェクト] [#タグ] [予定] [実績/見積] [☆今日] [▶計測中] [🔗リンク数] [🖼画像候補数(🏆採用済み)] [小項目 済/全]
+画像候補の形式: 番号 [🏆採用|◎有力|✕外す] 名前 ファイル名|URL [— メモ]`;
 
 const STATUS_ALIASES = {
   todo: 'todo', wip: 'in_progress', doing: 'in_progress', in_progress: 'in_progress',
@@ -46,10 +50,10 @@ const STATUS_ALIASES = {
 const VALUE_OPTIONS = {
   p: 'project', project: 'project', c: 'category', category: 'category', start: 'start', end: 'end',
   i: 'importance', importance: 'importance', w: 'weight', weight: 'weight', e: 'estimate', estimate: 'estimate',
-  t: 'tags', tags: 'tags', tag: 'tags', note: 'note', r: 'repeat', repeat: 'repeat', title: 'title',
+  t: 'tags', tags: 'tags', tag: 'tags', note: 'note', l: 'links', link: 'links', unlink: 'unlink', r: 'repeat', repeat: 'repeat', title: 'title',
   q: 'query', s: 'status', status: 'status', n: 'limit', limit: 'limit', from: 'from', to: 'to',
 };
-const FLAG_OPTIONS = { a: 'all', all: 'all', done: 'doneOnly', today: 'today' };
+const FLAG_OPTIONS = { a: 'all', all: 'all', done: 'doneOnly', today: 'today', last: 'fromLast' };
 
 class CliError extends Error {}
 const fail = (message) => { throw new CliError(message); };
@@ -72,7 +76,10 @@ function parseArgs(argv) {
     } else if (VALUE_OPTIONS[name]) {
       const value = match[2] !== undefined ? match[2] : argv[++i];
       if (value === undefined) fail(`${token} に値がありません`);
-      options[VALUE_OPTIONS[name]] = value;
+      const key = VALUE_OPTIONS[name];
+      // 資料リンクは複数回指定できる
+      if (key === 'links') (options.links = options.links || []).push(value);
+      else options[key] = value;
     } else {
       fail(`不明なオプション: ${token}`);
     }
@@ -84,7 +91,7 @@ function parseArgs(argv) {
 
 function loadLogic(rawData) {
   const synced = [];
-  const context = vm.createContext({ console, structuredClone, __input: structuredClone(rawData), __synced: synced });
+  const context = vm.createContext({ console, structuredClone, URL, __input: structuredClone(rawData), __synced: synced });
   for (const file of LOGIC_FILES) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, file), 'utf8'), context, { filename: file });
   }
@@ -94,8 +101,9 @@ function loadLogic(rawData) {
     syncEntryToGoogle = (entry) => { if (entry && entry.end !== null) __synced.push(entry); };`, context);
   const logic = vm.runInContext(`({
     get data() { return data; }, uid, taskById, projectById, clientById, categoryById, runningEntries,
-    runningEntryForTask, startTimer, stopTimer, stopAllTimers, setTaskStatus, compareActiveTasks,
-    parseTags, parseLevel, parseEstimate, planLabel, isOverdue, isDueToday, todayStr, toDateStr,
+    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, isStatusLocked, canChangeStatus, canRevertToTodo, resetLockedStatus, compareActiveTasks,
+    taskImages, imageLabel, addTaskImages, toggleImageMark, togglePickImage, removeTaskImage,
+    parseTags, parseLinks, parseLevel, parseEstimate, planLabel, isOverdue, isDueToday, todayStr, toDateStr,
     fromDateStr, addDays, entryDur, overlapMs, reportRangeMs, timeToTimestamp, googleEventTitle,
   })`, context);
   return { logic, synced };
@@ -204,6 +212,8 @@ function taskLine(L, task, now = Date.now()) {
   }
   if (task.todayDate === L.todayStr()) parts.push('☆');
   if (L.runningEntryForTask(task.id)) parts.push('▶');
+  if ((task.links || []).length) parts.push(`🔗${task.links.length}`);
+  if ((task.images || []).length) parts.push(`${task.pickedImageId ? '🏆' : '🖼'}${task.images.length}`);
   const subtasks = task.subtasks || [];
   if (subtasks.length) parts.push(`${subtasks.filter((subtask) => subtask.done).length}/${subtasks.length}`);
   return parts.join(' ');
@@ -233,11 +243,37 @@ function applyTaskOptions(L, task, options) {
   }
   if (options.tags !== undefined) task.tags = isClear(options.tags) ? [] : L.parseTags(options.tags);
   if (options.note !== undefined) task.note = isClear(options.note) ? null : options.note;
+  if (options.unlink !== undefined) {
+    const index = Number(options.unlink) - 1;
+    const links = task.links || [];
+    if (!Number.isInteger(index) || !links[index]) fail(`削除するリンクの番号が不正です: ${options.unlink}`);
+    task.links = links.filter((_, i) => i !== index);
+  }
+  if (options.links !== undefined) applyLinks(L, task, options.links);
   if (options.repeat !== undefined) {
     if (!isClear(options.repeat) && !['daily', 'weekly', 'monthly'].includes(options.repeat)) fail(`繰り返しは daily/weekly/monthly: ${options.repeat}`);
     task.repeat = isClear(options.repeat) ? null : options.repeat;
+    L.resetLockedStatus(task);
   }
   if (options.start !== undefined || options.end !== undefined) applyPlan(L, task, options);
+}
+
+// -l は既存のリンクに追加する(addでは空から)。- で全消去。http/https以外は弾く
+function applyLinks(L, task, values) {
+  let links = [...(task.links || [])];
+  for (const value of values) {
+    if (isClear(value)) {
+      links = [];
+      continue;
+    }
+    const parsed = L.parseLinks(value);
+    if (!parsed.length) fail(`http(s)のURLが見つかりません: ${value}`);
+    for (const link of parsed) {
+      links = links.filter((existing) => existing.url !== link.url);
+      links.push(link);
+    }
+  }
+  task.links = links;
 }
 
 // 画面の予定入力(planFromForm)と同じく、片方だけなら同じ日にそろえ、逆順なら入れ替える
@@ -253,6 +289,36 @@ function applyPlan(L, task, options) {
   const reversed = start.date && end.date && (end.date < start.date || (end.date === start.date && start.time && end.time && end.time < start.time));
   if (reversed) [start, end] = [end, start];
   Object.assign(task, { plannedStart: start.date, plannedEnd: end.date, plannedStartTime: start.time, plannedEndTime: end.time });
+}
+
+function imageLine(L, task, image, number = L.taskImages(task).indexOf(image) + 1) {
+  const mark = task.pickedImageId === image.id ? '🏆' : image.mark === 'good' ? '◎' : image.mark === 'out' ? '✕' : '';
+  const parts = [number];
+  if (mark) parts.push(mark);
+  parts.push(L.imageLabel(task, image), image.file || image.url);
+  if (image.note) parts.push(`— ${image.note.replace(/\s+/g, ' ')}`);
+  return parts.join(' ');
+}
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif)$/i;
+
+// URLはそのまま、ファイルは保存してファイル名に、フォルダは中の画像を名前順にすべて取り込む
+function imageSources(store, value) {
+  if (/^https?:\/\//i.test(value)) return [{ url: value }];
+  let stat;
+  try {
+    stat = fs.statSync(value);
+  } catch {
+    fail(`ファイルが見つかりません: ${value}`);
+  }
+  if (stat.isDirectory()) {
+    const files = fs.readdirSync(value).filter((name) => IMAGE_EXT_RE.test(name)).sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
+    if (!files.length) fail(`フォルダに画像がありません: ${value}`);
+    return files.flatMap((name) => imageSources(store, path.join(value, name)));
+  }
+  const file = store.saveImage(fs.readFileSync(value));
+  if (!file) fail(`対応していない形式です(PNG・JPEG・GIF・WebP・AVIF): ${value}`);
+  return [{ file, label: path.basename(value).replace(/\.[^.]+$/, '') }];
 }
 
 function findTask(L, query) {
@@ -279,7 +345,7 @@ const COMMANDS = {
     if (options.query) {
       const words = options.query.toLowerCase().split(/\s+/).filter(Boolean);
       tasks = tasks.filter((task) => {
-        const haystack = [task.title, task.note, ...(task.tags || [])].filter(Boolean).join(' ').toLowerCase();
+        const haystack = [task.title, task.note, ...(task.tags || []), ...(task.links || []).flatMap((link) => [link.title, link.url])].filter(Boolean).join(' ').toLowerCase();
         return words.every((word) => haystack.includes(word));
       });
     }
@@ -318,8 +384,38 @@ const COMMANDS = {
       ['running', L.runningEntryForTask(task.id) ? 'yes' : null], ['note', task.note],
     ];
     const lines = rows.filter(([, value]) => value !== null && value !== undefined).map(([key, value]) => `${key}: ${value}`);
+    (task.links || []).forEach((link, index) => lines.push(`link ${index + 1}: ${link.title ? `${link.title} ` : ''}${link.url}`));
     (task.subtasks || []).forEach((subtask, index) => lines.push(`  ${index + 1} [${subtask.done ? 'x' : ' '}] ${subtask.title}`));
+    L.taskImages(task).forEach((image) => lines.push(`image ${imageLine(L, task, image)}`));
     return { output: lines.join('\n') };
+  },
+
+  // 画像候補。ファイルはサーバーと同じく data/images/ に保存し、形式は中身で判定する
+  img(L, { positional, store }) {
+    const task = findTask(L, positional[0]);
+    const [sub, ...rest] = positional.slice(1);
+    if (!sub) {
+      const images = L.taskImages(task);
+      return { output: images.length ? images.map((image) => imageLine(L, task, image)).join('\n') : '(画像候補なし。img <id> add <ファイル> で追加)' };
+    }
+    if (sub === 'add') {
+      if (!rest.length) fail('img <id> add <画像ファイル|フォルダ|URL>...');
+      const sources = rest.flatMap((value) => imageSources(store, value));
+      const added = L.addTaskImages(task, sources);
+      if (!added.length) fail('追加できる画像がありませんでした(PNG・JPEG・GIF・WebP・AVIF、または追加済みでないURL)');
+      return { changed: true, output: added.map((image) => imageLine(L, task, image)).join('\n') };
+    }
+    const image = L.taskImages(task)[Number(rest[0]) - 1] || fail(`画像候補の番号が不正です: ${rest[0] || ''}(img <id> で確認)`);
+    const text = rest.slice(1).join(' ').trim();
+    if (sub === 'pick') L.togglePickImage(task, image.id);
+    else if (sub === 'good' || sub === 'out') L.toggleImageMark(task, image.id, sub);
+    else if (sub === 'name') image.label = text || null;
+    else if (sub === 'note') image.note = text || null;
+    else if (sub === 'rm') {
+      L.removeTaskImage(task, image.id);
+      return { changed: true, output: `removed ${imageLine(L, task, image, '-')}` };
+    } else fail(`不明な操作: img ${sub}(add/pick/good/out/name/note/rm)`);
+    return { changed: true, output: imageLine(L, task, image) };
   },
 
   add(L, { positional, options }) {
@@ -327,7 +423,7 @@ const COMMANDS = {
     if (!title) fail('タイトルを指定してください: add <タイトル>');
     const task = {
       id: L.uid(), title, projectId: null, categoryId: null, status: 'todo', createdAt: Date.now(), completedAt: null,
-      repeat: null, estimateMinutes: null, importance: 0, weight: 0, note: null, tags: [], subtasks: [],
+      repeat: null, estimateMinutes: null, importance: 0, weight: 0, note: null, tags: [], links: [], subtasks: [],
       plannedStart: null, plannedEnd: null, plannedStartTime: null, plannedEndTime: null,
     };
     applyTaskOptions(L, task, options);
@@ -345,11 +441,16 @@ const COMMANDS = {
   status(L, { positional }) {
     const task = findTask(L, positional[0]);
     const status = STATUS_ALIASES[positional[1]] || fail(`状態は todo|wip|review|done: ${positional[1] || ''}`);
-    const before = L.data.tasks.length;
+    // すでに指定の状態なら(恒常的なタスクでも)要求は満たされているので、ロックの判定より先に、何も書き込まずに正常終了する
+    if (task.status === status) return { changed: false, output: taskLine(L, task) };
+    // エラーの文言は、そのタスクで実際にできること(完了済みの過去分なら未着手へ戻すことだけ)に合わせる
+    if (!L.canChangeStatus(task, status)) {
+      fail(L.canRevertToTodo(task)
+        ? `恒常的なタスク(繰り返し)は、完了から未着手へ戻すことだけできます: ${task.title}`
+        : `恒常的なタスク(繰り返し)は状態を変えられません: ${task.title}`);
+    }
     const changed = L.setTaskStatus(task, status);
-    const lines = [taskLine(L, task)];
-    if (L.data.tasks.length > before) lines.push(`next ${taskLine(L, L.data.tasks.at(-1))}`);
-    return { changed, output: lines.join('\n') };
+    return { changed, output: taskLine(L, task) };
   },
 
   done: (L, { positional }) => COMMANDS.status(L, { positional: [positional[0], 'done'] }),
@@ -361,10 +462,14 @@ const COMMANDS = {
     return { changed: true, output: taskLine(L, task) };
   },
 
-  start(L, { positional }) {
+  start(L, { positional, options }) {
     const task = findTask(L, positional[0]);
     if (task.status === 'done') fail('完了済みのタスクは計測できません');
     if (L.runningEntryForTask(task.id)) return { output: `計測中です ${taskLine(L, task)}` };
+    if (options.fromLast) {
+      if (!L.startTimerFromLastEnd(task.id)) fail('今日終了した計測がないため遡れません');
+      return { changed: true, output: `${taskLine(L, task)} (${fmtDateTime(L, L.runningEntryForTask(task.id).start).slice(11)}から)` };
+    }
     L.startTimer(task.id);
     return { changed: true, output: taskLine(L, task) };
   },
@@ -407,7 +512,7 @@ const COMMANDS = {
     if (end.ms > Date.now()) fail('未来の時刻は記録できません');
     const entry = { id: L.uid(), taskId: task.id, start: start.ms, end: end.ms };
     L.data.entries.push(entry);
-    if (task.status === 'todo') task.status = 'in_progress';
+    if (task.status === 'todo' && !L.isStatusLocked(task)) task.status = 'in_progress';
     // 画面と同じく、終了が確定した作業記録はGoogleカレンダーへ同期する
     return { changed: true, synced: [entry], output: `logged ${entry.id} ${fmtDateTime(L, entry.start)}-${fmtDateTime(L, entry.end).slice(11)} ${dur(entry.end - entry.start)} ${task.title}` };
   },
@@ -506,7 +611,7 @@ async function main(argv) {
   const store = createStore(DATA_DIR);
   const { data, revision } = store.readDataWithRevision();
   const { logic, synced } = loadLogic(data);
-  const result = command(logic, args);
+  const result = command(logic, { ...args, store });
   if (result.changed) {
     // 読み込んでから書くまでの間に、画面など別の場所で保存されていたら上書きしない
     if (store.currentRevision() !== revision) fail('同時に別の場所でデータが更新されました。もう一度実行してください');
