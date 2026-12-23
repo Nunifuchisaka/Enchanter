@@ -77,7 +77,7 @@ function timerResumeButton(task, lastEnded) {
   const time = fmtTime(lastEnded.end);
   const source = taskById(lastEnded.taskId);
   const title = source ? `直前の計測(${source.title})が終わった${time}から計測を開始` : `直前の計測が終わった${time}から計測を開始`;
-  return `<button class="timer-btn resume" data-action="start-timer-from-last" data-id="${esc(task.id)}" title="${esc(title)}" aria-label="${esc(task.title)}を${time}から計測">⇤ ${time}〜</button>`;
+  return `<button class="timer-btn resume" data-action="start-timer-from-last" data-id="${esc(task.id)}" title="${esc(title)}" aria-label="${esc(task.title)}を${time}から計測">⇤ ${time}から計測</button>`;
 }
 
 // 計測ボタン(と計測中の開始時刻の編集)。計測し忘れ用の「直前の終了時刻から」は行のメニューに入れる
