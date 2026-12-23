@@ -33,6 +33,8 @@ const ui = {
   editingCategory: null,
   googleStatus: { configured: false, connected: false, expired: false },
   inboxNotice: '',
+  // PCのスリープなどで計測中に画面の更新が止まっていた期間 { from, to }(js/mutations.jsのnoteTickGap)
+  sleepGap: null,
   // Googleカレンダーへの同期に失敗した作業記録 [{ entryId, error, at }](ページを開いている間のみ。成功・再試行で消える)
   googleSyncFailures: [],
   // 画像候補の比較ボード(js/image-compare.js)。開いているタスクのid・拡大表示中の候補のid

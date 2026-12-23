@@ -95,6 +95,40 @@ function stopTimer(entryId) {
   return null;
 }
 
+// 時刻fromより前から計測中の作業記録
+function entriesRunningSince(from) {
+  return runningEntries().filter((entry) => entry.start < from);
+}
+
+// 経過時間の更新の間隔(previous→now)がSLEEP_GAP_MS以上空き、その間も計測していたなら、止まっていた期間を
+// ui.sleepGapに記録してtrueを返す。frozenはブラウザがタブを凍結していた(PCは動いていた)ときtrue。
+// 尋ねている間にもう一度止まったら、期間の終わりだけ延ばす
+function noteTickGap(previous, now, frozen = false) {
+  if (frozen || now - previous < SLEEP_GAP_MS) return false;
+  if (!entriesRunningSince(previous).length) return false;
+  ui.sleepGap = ui.sleepGap ? { from: ui.sleepGap.from, to: now } : { from: previous, to: now };
+  return true;
+}
+
+// 止まっていた期間の計測の扱いを決める。'stop'は止まった時刻で終える、'split'は止まっていた間だけ除いて続ける、
+// それ以外はそのまま続ける。変更した作業記録の件数を返す。renderAll()は呼び出し側の責務
+function resolveSleepGap(mode) {
+  const gap = ui.sleepGap;
+  ui.sleepGap = null;
+  if (!gap || (mode !== 'stop' && mode !== 'split')) return 0;
+  const affected = entriesRunningSince(gap.from);
+  if (!affected.length) return 0;
+  affected.forEach((entry) => { entry.end = gap.from; });
+  if (mode === 'split') {
+    affected.forEach((entry) => {
+      data.entries.push({ id: uid(), taskId: entry.taskId, start: Math.min(gap.to, Date.now()), end: null });
+    });
+  }
+  save();
+  affected.forEach(syncEntryToGoogle);
+  return affected.length;
+}
+
 // 停止した作業記録の一覧を返す
 function stopAllTimers() {
   const now = Date.now();

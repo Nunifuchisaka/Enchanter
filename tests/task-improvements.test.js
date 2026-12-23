@@ -1691,3 +1691,58 @@ test('a backup with images re-uploads the referenced images and renames the refe
   // imageFilesが無いバックアップは何もしない
   assert.deepEqual(JSON.parse(await run('restoreBackupImages({ tasks: [] }).then((r) => JSON.stringify(r))')), { restored: 0, failed: 0 });
 });
+
+test('a long pause of the ticker while timing asks how to treat the gap', () => {
+  const { run } = client();
+  const from = Date.now() - 2 * 3600000;
+  const to = Date.now() - 60000;
+  run(`data.tasks.push({ id: 't1', title: 'A', status: 'in_progress' }, { id: 't2', title: 'B', status: 'in_progress' });
+    data.entries.push({ id: 'e1', taskId: 't1', start: ${from} - 3600000, end: null }, { id: 'e2', taskId: 't2', start: ${to} + 1000, end: null });`);
+  assert.equal(run(`noteTickGap(${from}, ${from} + 60000)`), false, '短い間隔は無視する');
+  assert.equal(run(`noteTickGap(${from}, ${to}, true)`), false, 'タブの凍結はスリープとみなさない');
+  assert.equal(run(`noteTickGap(${from}, ${to})`), true);
+  assert.equal(run('ui.sleepGap.from'), from);
+  // 止まった時刻で終える: 止まる前から計測していた記録だけを終える
+  assert.equal(run(`resolveSleepGap('stop')`), 1);
+  assert.equal(run(`entryById('e1').end`), from);
+  assert.equal(run(`entryById('e2').end`), null);
+  assert.equal(run('ui.sleepGap'), null);
+  // 止まっていた間を除いて続ける: 止まった時刻で終え、戻った時刻から計測し直す
+  run(`entryById('e1').end = null; noteTickGap(${from}, ${to});`);
+  assert.equal(run(`resolveSleepGap('split')`), 1);
+  assert.equal(run(`entryById('e1').end`), from);
+  assert.equal(run(`data.entries.filter((e) => e.taskId === 't1' && e.end === null).map((e) => e.start).join()`), String(to));
+  // そのまま続けるなら何も変えない
+  run(`noteTickGap(${from}, ${to});`);
+  assert.equal(run(`resolveSleepGap('keep')`), 0);
+  // 計測していなければ尋ねない
+  run(`data.entries.forEach((e) => { e.end = e.end || ${to}; }); ui.sleepGap = null;`);
+  assert.equal(run(`noteTickGap(${from}, ${to})`), false);
+});
+
+test('desktop notifications pick long timers, tasks due today and unfinished repeat tasks once', () => {
+  const { run } = client();
+  const at = (hour) => new Date(2026, 11, 23, hour, 0).getTime(); // 2026-12-23(水)
+  run(`data.tasks.push(
+      { id: 'a', title: '締め切り', status: 'todo', plannedEnd: '2026-12-23' },
+      { id: 'b', title: '完了済み', status: 'done', plannedEnd: '2026-12-23' },
+      { id: 'c', title: '日報', status: 'todo', repeat: 'daily', repeatDoneOn: null },
+      { id: 'd', title: '週報', status: 'todo', repeat: 'weekly', repeatDoneOn: null },
+      { id: 'e', title: '済み', status: 'todo', repeat: 'daily', repeatDoneOn: '2026-12-23' });
+    data.entries.push({ id: 'x', taskId: 'a', start: ${at(2)}, end: null });`);
+  const keys = (hour, sent = '{}') => JSON.parse(run(`JSON.stringify(pendingNotifications(${at(hour)}, ${sent}).map((n) => n.key + '|' + n.body))`));
+  assert.deepEqual(keys(8).map((k) => k.split('|')[0]), []);
+  const noon = keys(12);
+  assert.deepEqual(noon.map((k) => k.split('|')[0]), ['long:x', 'due:2026-12-23']);
+  assert.match(noon[1], /締め切り/);
+  assert.doesNotMatch(noon[1], /完了済み/);
+  const evening = keys(18, `{ 'long:x': '2026-12-23', 'due:2026-12-23': '2026-12-23' }`);
+  assert.deepEqual(evening.map((k) => k.split('|')[0]), ['repeat:2026-12-23']);
+  assert.match(evening[0], /日報/);
+  assert.doesNotMatch(evening[0], /週報|済み/, '週の途中の毎週タスクと済んだものは含めない');
+  assert.equal(run(`repeatPeriodEndsToday('weekly', '2026-12-27')`), true);
+  assert.equal(run(`repeatPeriodEndsToday('monthly', '2026-12-31')`), true);
+  assert.equal(run(`repeatPeriodEndsToday('monthly', '2026-12-30')`), false);
+  // 通知がオフ(またはブラウザが非対応)なら何も出さない
+  assert.equal(run('checkNotifications()'), 0);
+});

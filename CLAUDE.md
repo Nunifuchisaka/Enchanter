@@ -36,7 +36,8 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 | 画像候補(比較ボード)のデータ操作・アップロード・表示設定 | `js/image-compare.js`(mutationsの直後。CLIも読み込む) |
 | 画像候補の描画(タスク行のサムネイル・カンバンの表紙・比較ボード) | `js/view-compare.js` / `css/compare.css` |
 | CSV出力・バックアップのインポート・追加インポート | `js/export.js` |
-| `renderAll`(画面全体の再描画)・計測中表示・祝福演出(`celebrate`) | `js/render-app.js`(全タブより後に読み込む) |
+| `renderAll`(画面全体の再描画)・計測中表示・祝福演出(`celebrate`)・スリープ検知の確認 | `js/render-app.js`(全タブより後に読み込む。検知と処理は`mutations.js`の`noteTickGap`/`resolveSleepGap`) |
+| デスクトップ通知(止め忘れ・今日締め切り・未済の恒常タスク。設定はlocalStorage) | `js/notify.js` |
 | クリック・入力・送信・ドラッグ・キーボードの処理 | `js/events.js` |
 | 経過時間の毎秒更新・`init()` | `js/main.js`(最後に読み込む) |
 | スタイル | `css/base.css`(トークン・共通部品) / `css/<タブ名>.css` / `css/responsive.css`(最後。全タブを上書き) |

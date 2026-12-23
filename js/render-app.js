@@ -62,6 +62,17 @@ function renderAll() {
 
   renderCompareRoot();
 
+  const sleptEntries = ui.sleepGap ? entriesRunningSince(ui.sleepGap.from) : [];
+  if (sleptEntries.length) {
+    const { from, to } = ui.sleepGap;
+    view.insertAdjacentHTML('afterbegin', `<div class="undo-banner sleep-banner" role="alert">
+      💤 ${fmtTime(from)}〜${fmtTime(to)}(${fmtDur(to - from)})の間、PCがスリープしていたか画面が止まっていたようです。計測中の${sleptEntries.length}件をどうしますか?
+      <span class="sleep-actions">
+        <button class="btn" data-action="sleep-gap" data-mode="stop">${fmtTime(from)}で止める</button>
+        <button class="btn" data-action="sleep-gap" data-mode="split">止まっていた間を除いて続ける</button>
+        <button class="btn" data-action="sleep-gap" data-mode="keep">そのまま続ける</button>
+      </span></div>`);
+  }
   if (ui.inboxNotice) {
     view.insertAdjacentHTML('afterbegin', `<div class="undo-banner inbox-banner" role="status">${esc(ui.inboxNotice)} <button class="btn" data-action="dismiss-inbox-notice">閉じる</button></div>`);
   }

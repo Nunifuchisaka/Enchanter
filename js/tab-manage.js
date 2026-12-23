@@ -141,6 +141,26 @@ function manageBackupCard() {
     </div>`;
 }
 
+function manageNotifyCard() {
+  const state = notificationState();
+  const status = {
+    unsupported: 'このブラウザは通知に対応していません。',
+    denied: 'ブラウザの設定で通知がブロックされています。アドレスバーのサイト情報から通知を許可すると、オンにできます。',
+    on: '通知はオンです(このブラウザだけの設定です)。',
+    off: '通知はオフです。',
+  }[state];
+  const buttons = state === 'on'
+    ? '<button class="btn" data-action="notify-test">テスト通知</button><button class="btn" data-action="notify-disable">オフにする</button>'
+    : state === 'off' ? '<button class="btn btn-primary" data-action="notify-enable">通知をオンにする</button>' : '';
+  return `
+    <div class="card">
+      <h2>🔔 デスクトップ通知</h2>
+      <p class="backup-note">画面を開いている間、計測が${LONG_TIMER_WARNING_MS / MS_PER_HOUR}時間を超えたとき(止め忘れ)、${NOTIFY_DUE_HOUR}時を過ぎて今日締め切りのタスクがあるとき、${NOTIFY_REPEAT_HOUR}時を過ぎて今回分(今日・今週・今月)が今日までの恒常タスクが済んでいないときに、デスクトップに通知します(それぞれ1日1回)。</p>
+      <p class="backup-note">${status}</p>
+      ${buttons ? `<div class="backup-actions">${buttons}</div>` : ''}
+    </div>`;
+}
+
 function manageShortcutCard() {
   return `
     <div class="card">
@@ -215,6 +235,7 @@ function renderManage() {
       ${manageGoogleCard()}
       ${manageBackupCard()}
       ${manageTrashCard()}
+      ${manageNotifyCard()}
       ${manageShortcutCard()}
     </div>`;
 }

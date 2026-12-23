@@ -23,6 +23,8 @@ const WEEKDAY_LABELS = ['日', '月', '火', '水', '木', '金', '土'];
 
 // 計測中がこの時間を超えたら「止め忘れ」の警告を出す
 const LONG_TIMER_WARNING_MS = 8 * MS_PER_HOUR;
+// 経過時間の更新(1秒ごと)がこれ以上止まっていたら、PCのスリープなどとみなして計測の扱いを尋ねる
+const SLEEP_GAP_MS = 5 * MS_PER_MINUTE;
 
 // タスクの状態。状態切替ボタンとカンバンの矢印キーはこの順で移動する
 const TASK_STATUS_ORDER = ['todo', 'in_progress', 'waiting_review', 'done'];

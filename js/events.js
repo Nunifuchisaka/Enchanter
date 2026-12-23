@@ -318,6 +318,22 @@ document.addEventListener('click', (event) => {
     case 'undo-delete':
       undoDeletion();
       break;
+    case 'sleep-gap':
+      resolveSleepGap(element.dataset.mode);
+      break;
+    case 'notify-enable':
+      enableNotifications().then((enabled) => {
+        if (!enabled && notificationState() !== 'unsupported') alert('通知が許可されませんでした。ブラウザのサイト設定で通知を許可してください。');
+        renderAll();
+        checkNotifications();
+      });
+      return;
+    case 'notify-disable':
+      disableNotifications();
+      break;
+    case 'notify-test':
+      showNotification('Enchanterの通知', 'このように通知されます。', 'test');
+      return;
     case 'toggle-today': {
       const task = taskById(id);
       if (!task) return;
