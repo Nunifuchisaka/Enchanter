@@ -67,7 +67,7 @@ bash mac/uninstall-launchagent.sh
 - タスク行には「▶ 計測」と「☆(今日やる)」だけを並べ、計測し忘れ用の「直前の終了時刻から計測」・画像候補の追加・編集・削除は「⋯」メニューにまとめています(画像候補があるタスクは🖼も行に出ます)。タスク名のクリックでも編集できます。
 - 絞り込み欄を開いた・閉じた状態はブラウザに記憶し、次に開いたときもその状態で表示します(絞り込み中は常に開きます)。
 - タスク一覧の見積・累計表示に加え、集計ページでプロジェクト別の見積と実績を比較できます。比較は見積設定済みタスクの全期間累計です。
-- タスク・作業記録の削除は、表示される「直前の削除を取り消す」で最大20回戻せます。タスクに付随する作業記録も復元します。履歴はページ再読み込みやインポートで消えます。
+- 削除したタスク・作業記録はゴミ箱に30日間(最大50件)残り、管理タブの「🗑 ゴミ箱」からページを開き直したあとでも戻せます。タスクに付随する作業記録も復元します。削除直後は画面上部の「直前の削除を取り消す」でも戻せます。CLIの`rm`もゴミ箱に入り、`node cli.js trash` / `restore <番号>`で戻せます。
 - 「サムネイルを選ぶ」のように画像を見比べて決めるタスクには、画像候補を付けられます(下記「画像候補の比較」)。
 - サーバーは各日の最初の保存時に、それまでのデータを `data/backups/enchanter-YYYY-MM-DD.json` に自動保存します（`DATA_DIR`指定時はその配下）。日付はサーバーのローカル日付で、同じ日のバックアップは上書きしません。認証情報は含みません。保存から90日を過ぎたバックアップは自動で削除します(新しい方から7件は日数にかかわらず残します)。保持日数は環境変数 `BACKUP_KEEP_DAYS` で変えられ、`0` で無期限になります。管理ページのインポートから復元できます。
 
@@ -174,7 +174,8 @@ node cli.js img <id> pick 2                        # 2番の候補を採用
   "tasks": [{ "id": "...", "title": "...", "projectId": "...", "categoryId": "...", "status": "todo", "createdAt": 0, "completedAt": null, "plannedStart": "2026-07-05", "plannedEnd": "2026-07-07", "importance": 3, "weight": 2, "estimateMinutes": 120, "note": "自由記述メモ", "tags": ["デザイン", "急ぎ"], "links": [{ "url": "https://example.com/spec", "title": "仕様書" }], "subtasks": [{ "id": "...", "title": "...", "done": false }], "images": [{ "id": "...", "file": "<32桁の16進数>.png", "url": null, "label": "A案", "note": "文字が読みやすい", "mark": "good", "addedAt": 0 }], "pickedImageId": "..." }],
   "entries": [{ "id": "...", "taskId": "...", "start": 0, "end": null }],
   "filters": [{ "id": "...", "name": "今週の高重要度", "clientId": null, "projectId": "...", "categoryId": null, "importance": "3", "weight": "", "month": "", "tag": "" }],
-  "todoLayout": [["today", "limited"], ["upcoming", "recurring"]]
+  "todoLayout": [["today", "limited"], ["upcoming", "recurring"]],
+  "trash": [{ "id": "...", "deletedAt": 0, "tasks": [], "entries": [] }]
 }
 ```
 
@@ -193,6 +194,8 @@ node cli.js img <id> pick 2                        # 2番の候補を採用
 `categories` は「管理」タブで予め作成するカテゴリのマスタです。各タスクは`categoryId`でひとつのカテゴリを参照できます(未設定は`null`)。カテゴリを削除すると、参照していたタスクの`categoryId`は`null`(カテゴリなし)に戻ります。
 
 `filters` はTodo/カンバンタブの絞り込み条件を名前を付けて保存したものです。`clientId`/`projectId`/`categoryId`は対象なしを`null`で表し、`importance`/`weight`は`""`(すべて)/`"0"`〜`"3"`、`month`は`"YYYY-MM"`または`""`(指定なし)、`tag`はタグ名または`""`(指定なし)です。
+
+`trash` はゴミ箱です。削除した日時(`deletedAt`)と、そのとき消したタスク・作業記録を持ちます。保存のたびに30日を過ぎたものと50件を超えた分は捨てられます。
 
 `repeatDoneOn` は恒常的なタスク(`repeat`あり)の今回分を済みにした日(`YYYY-MM-DD`、未済は`null`)です。その日が今の周期(今日・今週・今月)に入っている間だけ済みとして扱います。繰り返しでないタスクでは常に`null`です。
 

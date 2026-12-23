@@ -96,6 +96,7 @@ function normalizeData(raw) {
     entries: raw.entries || [],
     filters: raw.filters || [],
     todoLayout: raw.todoLayout || null,
+    trash: Array.isArray(raw.trash) ? raw.trash : [],
   };
 }
 

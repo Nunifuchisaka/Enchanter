@@ -33,7 +33,7 @@ const HELP = `Enchanter CLI (サーバー不要。起動中の画面には数秒
 小項  sub <id> <タイトル> / subdone <id> <番号>
 画像  img <id>  (画像候補の一覧) / img <id> add <画像ファイル|フォルダ|URL>...
       img <id> pick|good|out|rm <番号> / img <id> name <番号> <名前> / img <id> note <番号> <メモ>
-削除  rm <id>  (作業記録も削除)
+削除  rm <id>  (作業記録も削除。ゴミ箱に30日残る) / trash (ゴミ箱の一覧) / restore <番号|id>
 集計  sum [--from 日付] [--to 日付]  (既定は今日)
 マスタ projects  (クライアント/プロジェクト/カテゴリの一覧)
       project add <名前> [--client クライアント] [--id 任意のID] [--color #RRGGBB] / client add <名前> / category add <名前>
@@ -103,7 +103,7 @@ function loadLogic(rawData) {
     syncEntryToGoogle = (entry) => { if (entry && entry.end !== null) __synced.push(entry); };`, context);
   const logic = vm.runInContext(`({
     get data() { return data; }, uid, PALETTE, taskById, projectById, clientById, categoryById, runningEntries,
-    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, setRepeatDone, isRepeatDoneNow, isStatusLocked, canChangeStatus, canRevertToTodo, resetLockedStatus, compareActiveTasks,
+    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, setRepeatDone, rememberDeletion, restoreTrashItem, isRepeatDoneNow, isStatusLocked, canChangeStatus, canRevertToTodo, resetLockedStatus, compareActiveTasks,
     taskImages, imageLabel, addTaskImages, toggleImageMark, togglePickImage, removeTaskImage,
     parseTags, parseLinks, parseLevel, parseEstimate, planLabel, isOverdue, isDueToday, todayStr, toDateStr,
     fromDateStr, addDays, entryDur, overlapMs, reportRangeMs, timeToTimestamp, googleEventTitle,
@@ -550,11 +550,34 @@ const COMMANDS = {
     const task = findTask(L, positional[0]);
     const entryCount = L.data.entries.filter((entry) => entry.taskId === task.id).length;
     L.data.tasks.splice(L.data.tasks.indexOf(task), 1);
-    const removedEntryIds = [];
+    const removedEntries = [];
     for (let i = L.data.entries.length - 1; i >= 0; i--) {
-      if (L.data.entries[i].taskId === task.id) removedEntryIds.push(L.data.entries.splice(i, 1)[0].id);
+      if (L.data.entries[i].taskId === task.id) removedEntries.unshift(L.data.entries.splice(i, 1)[0]);
     }
-    return { changed: true, removedEntryIds, output: `removed ${task.id} ${task.title} (作業記録${entryCount}件)` };
+    // 画面での削除と同じくゴミ箱へ入れる(trash / restore で戻せる)
+    L.rememberDeletion([task], removedEntries);
+    return { changed: true, removedEntryIds: removedEntries.map((entry) => entry.id), output: `removed ${task.id} ${task.title} (作業記録${entryCount}件。node cli.js trash で戻せます)` };
+  },
+
+  // ゴミ箱の一覧(新しい順)。番号かidでrestoreする
+  trash(L) {
+    const items = L.data.trash || [];
+    if (!items.length) return { output: '(ゴミ箱は空です)' };
+    return { output: items.map((item, index) => {
+      const titles = item.tasks.length ? item.tasks.map((task) => task.title).join('、') : '(作業記録のみ)';
+      return `${index + 1} ${item.id} ${fmtDateTime(L, item.deletedAt)} ${titles} 作業記録${item.entries.length}件`;
+    }).join('\n') };
+  },
+
+  restore(L, { positional }) {
+    const items = L.data.trash || [];
+    const query = String(positional[0] || '');
+    const item = /^\d+$/.test(query) ? items[Number(query) - 1] : resolveId(items, query, 'ゴミ箱の項目');
+    if (!item) fail(`ゴミ箱の項目が見つかりません: ${query} (node cli.js trash で一覧)`);
+    const before = new Set(L.data.entries.map((entry) => entry.id));
+    L.restoreTrashItem(item.id);
+    const restoredEntries = L.data.entries.filter((entry) => !before.has(entry.id));
+    return { changed: true, output: `restored ${item.tasks.map((task) => taskLine(L, task)).join('\n') || `作業記録${restoredEntries.length}件`}` };
   },
 
   sum(L, { options }) {

@@ -41,6 +41,10 @@ const LEVEL_FIELDS = {
   weight: { labels: ['指定なし', '軽い', 'ふつう', '重い'], formLabel: '重さ', chipLabel: '重さ' },
 };
 
+// ゴミ箱に残す件数(日数はサーバーのstore.jsで30日)
+const TRASH_MAX_ITEMS = 50;
+const TRASH_KEEP_DAYS = 30;
+
 const REPEAT_LABELS = { daily: '毎日', weekly: '毎週', monthly: '毎月' };
 // 恒常的なタスクの「今回分」の呼び方
 const REPEAT_PERIOD_LABELS = { daily: '今日', weekly: '今週', monthly: '今月' };

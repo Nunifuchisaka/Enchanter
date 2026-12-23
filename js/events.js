@@ -409,6 +409,9 @@ document.addEventListener('click', (event) => {
       clearEditing();
       ui.editingEntry = id;
       break;
+    case 'restore-trash':
+      restoreTrashItem(id);
+      break;
     case 'del-entry': {
       if (!confirm('この作業記録を削除します。よろしいですか?')) return;
       const entries = data.entries.filter((entry) => entry.id === id);

@@ -66,7 +66,7 @@ function renderAll() {
     view.insertAdjacentHTML('afterbegin', `<div class="undo-banner inbox-banner" role="status">${esc(ui.inboxNotice)} <button class="btn" data-action="dismiss-inbox-notice">閉じる</button></div>`);
   }
   if (deletionHistory.length) {
-    view.insertAdjacentHTML('afterbegin', '<div class="undo-banner" role="status">削除を取り消せます（ページを開いている間、最大20件） <button class="btn" data-action="undo-delete">直前の削除を取り消す</button></div>');
+    view.insertAdjacentHTML('afterbegin', `<div class="undo-banner" role="status">削除したものは管理タブのゴミ箱に${TRASH_KEEP_DAYS}日間残ります <button class="btn" data-action="undo-delete">直前の削除を取り消す</button></div>`);
   }
   // 全ての状態変更はここを通るので、URLへの反映はこの1箇所だけでよい
   // (replaceStateはhashchangeを発火しないのでループしない)

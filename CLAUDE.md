@@ -55,6 +55,7 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 - `ui` — タブ・日付範囲・絞り込み・編集中のidなど一時的な表示状態。永続化しない
 - 更新は必ず「`data`/`ui`を直接変更 → `save()` → `renderAll()`」。`save()`は`data`全体を`PUT /api/data`し、`saveChain`で直列化される。CLIなど他の場所での変更を上書きしないよう、読み込み時のリビジョン(ファイル内容のハッシュ)を`If-Match`で送り、食い違えばサーバーが409を返して画面は最新を読み直す。画面は5秒ごとと再表示時に`/api/data/revision`を確認し、編集中でなければ外部の変更を取り込む(`checkExternalChange`)。`renderAll()`はアクティブなタブの`render*()`が返すHTML文字列で`#view`を丸ごと置き換える(仮想DOMなし)。最後に`buildHash()`の結果を`history.replaceState`でURLに反映するので、変更ごとにハッシュを更新する必要はない。`applyHash()`が`init()`と`hashchange`でハッシュを検証して`ui`へ戻す
 - `task.status`は`todo`→`in_progress`→`waiting_review`→`done`の順に巡回する(`TASK_STATUS_ORDER`)。`done`になったとき(`setTaskStatus`)だけ計測中タイマーが止まる。タイマー開始で`todo`は`in_progress`になる。恒常的なタスク(`task.repeat`あり)は完了の概念がないため状態を変えられない(`isStatusLocked`。UI・CLIとも`setTaskStatus`で弾き、未完了なら`todo`に固定。サーバーの`sanitizeStatus`も同じ正規化をする)。例外として、以前の仕様で`done`になった過去分は`todo`へ戻すことだけ許す(`canChangeStatus`)。代わりに今回分(今日・今週・今月)の済みを`task.repeatDoneOn`(済みにした日)で持ち、`isRepeatDoneNow`が周期内かで判定する(周期が変われば自然に未済に戻る。UIは🔁ボタン、CLIは`done`/`done --undo`)
+- 削除したタスク・作業記録は`data.trash`(ゴミ箱。`rememberDeletion`が入れ、`restoreTrashItem`で戻す)に保存される。30日・50件を超えた分は`store.js`の`sanitizeTrash`が保存時に捨てる。`deletionHistory`はこのページで削除したゴミ箱のidで、「直前の削除を取り消す」(`undoDeletion`)に使う
 - カテゴリはマスタ(`data.categories`)を`task.categoryId`で参照する。タグはマスタなしの文字列配列(`allTags()`で導出)
 
 ### イベントと編集

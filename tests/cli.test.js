@@ -379,9 +379,27 @@ test('rm asks the running server to delete the calendar events of the removed en
     assert.equal(code, 0);
     assert.match(out, /removed aaa111/);
     assert.ok(!out.includes('未削除'));
-    assert.deepEqual(requests, [{ url: '/api/calendar/delete-entries', csrf: 'enchanter', body: { entryIds: ['e2', 'e1'] } }]);
+    assert.deepEqual(requests, [{ url: '/api/calendar/delete-entries', csrf: 'enchanter', body: { entryIds: ['e1', 'e2'] } }]);
   } finally {
     server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rm puts the task into the trash, and restore brings it back with its entries', () => {
+  const dir = tempDataDir({ ...SAMPLE, entries: [{ id: 'e1', taskId: 'aaa111', start: 1000, end: 2000 }] });
+  try {
+    assert.match(cli(dir, 'rm', 'aaa111').out, /trash で戻せます/);
+    const trash = cli(dir, 'trash').out;
+    assert.match(trash, /^1 \S+ .* 既存 作業記録1件$/);
+    assert.equal(readFile(dir).trash.length, 1);
+    assert.match(cli(dir, 'restore', '1').out, /^restored aaa111 /);
+    const data = readFile(dir);
+    assert.ok(data.tasks.some((task) => task.id === 'aaa111'));
+    assert.ok(data.entries.some((entry) => entry.id === 'e1'));
+    assert.deepEqual(data.trash, []);
+    assert.equal(cli(dir, 'restore', '1').code, 1);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

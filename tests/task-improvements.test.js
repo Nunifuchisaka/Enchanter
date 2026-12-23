@@ -1635,3 +1635,36 @@ test('an unreadable inbox file is reported once per page, not on every check', a
   await harness.run('checkInbox()');
   assert.equal(harness.run('ui.inboxNotice'), '');
 });
+
+test('deleted tasks go to a saved trash that can be restored after reloading, and old items expire', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [{id:'a', title:'<A>', status:'todo'}, {id:'b', title:'B', status:'todo'}];
+    data.entries = [{id:'e1', taskId:'a', start:1, end:2}, {id:'e2', taskId:'b', start:3, end:4}];
+    deleteTask('a');`);
+  assert.equal(run('data.trash.length'), 1);
+  assert.equal(run('data.trash[0].tasks[0].id'), 'a');
+  // 開き直したとき(このページでの削除履歴がない)も、管理タブのゴミ箱から戻せる
+  run('deletionHistory.length = 0;');
+  const card = run('manageTrashCard()');
+  assert.ok(card.includes('&lt;A&gt;') && card.includes('作業記録 1 件'));
+  const trashId = run('data.trash[0].id');
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'restore-trash', id: trashId } }) } });
+  assert.ok(run("Boolean(taskById('a')) && Boolean(entryById('e1'))"));
+  assert.equal(run('data.trash.length'), 0);
+  // 直前の削除の取り消しはこのページで消したものだけ
+  run("deleteTask('b');");
+  assert.equal(run('undoDeletion()'), true);
+  assert.ok(run("Boolean(taskById('b'))"));
+  assert.equal(run('undoDeletion()'), false);
+
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  const now = Date.now();
+  const trash = sanitizeData({ trash: [
+    { id: 'new', deletedAt: now - 1000, tasks: [{ id: 't', title: 'T', status: 'bogus' }], entries: [] },
+    { id: 'old', deletedAt: now - 31 * 86400000, tasks: [{ id: 'o', title: 'O' }], entries: [] },
+    { id: 'empty', deletedAt: now, tasks: [], entries: [] },
+    'junk',
+  ] }).trash;
+  assert.deepEqual(trash.map((item) => item.id), ['new']);
+  assert.equal(trash[0].tasks[0].status, 'todo');
+});

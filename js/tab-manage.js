@@ -151,6 +151,30 @@ function manageShortcutCard() {
     </div>`;
 }
 
+// ゴミ箱。削除したタスク・作業記録を新しい順に並べ、1件ずつ戻せる
+function manageTrashCard() {
+  const items = data.trash || [];
+  const rows = items.map((item) => {
+    const when = `${fmtShortDate(toDateStr(new Date(item.deletedAt)))} ${fmtTime(item.deletedAt)}`;
+    const entryTask = (entry) => taskById(entry.taskId) || item.tasks.find((task) => task.id === entry.taskId);
+    const label = item.tasks.length
+      ? item.tasks.map((task) => task.title).join('、')
+      : `作業記録(${[...new Set(item.entries.map((entry) => (entryTask(entry) || {}).title || '削除済みタスク'))].join('、')})`;
+    const detail = item.entries.length ? `作業記録 ${item.entries.length} 件` : '';
+    return `<li class="trash-item">
+        <span class="trash-when">${esc(when)}</span>
+        <span class="trash-label">${esc(label)}${detail ? ` <small>${esc(detail)}</small>` : ''}</span>
+        <button class="btn" data-action="restore-trash" data-id="${esc(item.id)}">戻す</button>
+      </li>`;
+  }).join('');
+  return `
+      <div class="card">
+        <h2>🗑 ゴミ箱</h2>
+        <p class="task-meta">削除したタスク・作業記録は${TRASH_KEEP_DAYS}日間(最大${TRASH_MAX_ITEMS}件)ここに残り、ページを開き直しても戻せます。</p>
+        <ul class="manage-list trash-list">${rows || '<li class="empty">ゴミ箱は空です</li>'}</ul>
+      </div>`;
+}
+
 function renderManage() {
   return `
     <div class="manage-grid">
@@ -188,6 +212,7 @@ function renderManage() {
       </div>
       ${manageGoogleCard()}
       ${manageBackupCard()}
+      ${manageTrashCard()}
       ${manageShortcutCard()}
     </div>`;
 }
