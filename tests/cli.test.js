@@ -288,3 +288,27 @@ test('start --last starts from the end of the last entry finished today', () => 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('project/client/category add create masters; add -p then finds the new project', () => {
+  const dir = tempDataDir(SAMPLE);
+  try {
+    assert.match(cli(dir, 'add', 'x', '-p', '新規').err, /project add <名前> で作成/);
+    assert.match(cli(dir, 'client', 'add', '新しい', '顧客').out, /^added client \S+ 新しい 顧客$/);
+    const project = cli(dir, 'project', 'add', '新規', '--client', '新しい', '--id', 'N-1', '--color', '#123abc');
+    assert.match(project.out, /^added project \S+ 新規 \(新しい 顧客\) \[N-1\]$/);
+    assert.equal(cli(dir, 'project', 'add', '新規', '--client', '新しい').code, 1);
+    assert.equal(cli(dir, 'project', 'add', '色', '--color', 'red').code, 1);
+    assert.match(cli(dir, 'category', 'add', 'デザイン').out, /^added category /);
+    assert.equal(cli(dir, 'category', 'add', 'デザイン').code, 1);
+    assert.equal(cli(dir, 'project', 'list').code, 1);
+    assert.match(cli(dir, 'add', 'y', '-p', '新規').out, /@新規/);
+    const data = readFile(dir);
+    const created = data.projects.find((item) => item.name === '新規');
+    assert.equal(created.color, '#123abc');
+    assert.equal(created.customId, 'N-1');
+    assert.equal(created.clientId, data.clients.find((item) => item.name === '新しい 顧客').id);
+    assert.ok(data.categories.some((item) => item.name === 'デザイン'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
