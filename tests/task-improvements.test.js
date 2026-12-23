@@ -34,7 +34,7 @@ function client() {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
     vm.runInContext(file === 'js/main.js' ? source.replace(/init\(\);\s*$/, '') : source, context, { filename: file });
   }
-  vm.runInContext('realSyncEntryToGoogle = syncEntryToGoogle; save = () => {}; renderAll = () => {}; syncEntryToGoogle = () => {};', context);
+  vm.runInContext('globalThis.realSave = save; realSyncEntryToGoogle = syncEntryToGoogle; save = () => {}; renderAll = () => {}; syncEntryToGoogle = () => {}; celebrate = () => {};', context);
   return { context, listeners, run: (code) => vm.runInContext(code, context) };
 }
 
@@ -240,6 +240,33 @@ test('normalizeTodoLayout and sanitizeData repair broken layouts', () => {
   assert.equal(sanitizeData({}).todoLayout, null);
 });
 
+test('todo groups can switch between one and two columns', () => {
+  const { run, listeners } = client();
+  const click = (columns) => listeners.click({ target: { closest: () => ({ dataset: { action: 'set-todo-columns', columns } }) } });
+  assert.ok(run('renderTodo()').includes('data-columns="2" aria-pressed="true"'));
+
+  run("moveTodoGroup('recurring', 0, 'limited')");
+  click('1');
+  assert.equal(run('JSON.stringify(data.todoLayout)'), JSON.stringify([['today', 'recurring', 'limited', 'upcoming']]));
+  const html = run('renderTodo()');
+  assert.ok(html.includes('todo-columns todo-columns-1'));
+  assert.ok(html.includes('data-columns="1" aria-pressed="true"'));
+  assert.ok(!html.includes('data-layout-column="1"'));
+  // 1列でも並べ替えられ、Alt+→相当の移動(存在しない列)は無視される
+  assert.equal(run("moveTodoGroup('upcoming', 0, 'today')"), true);
+  assert.equal(run("moveTodoGroup('today', 1, null)"), false);
+
+  click('2');
+  assert.equal(run('JSON.stringify(data.todoLayout)'), JSON.stringify([['upcoming', 'today'], ['recurring', 'limited']]));
+  click('3');
+  assert.equal(run('data.todoLayout.length'), 2);
+
+  // 1列の配置で欠けたキーは唯一の列に足し、保存時も1列のまま残す
+  assert.equal(run("JSON.stringify(normalizeTodoLayout([['recurring']]))"), JSON.stringify([['recurring', 'today', 'limited', 'upcoming']]));
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  assert.deepEqual(sanitizeData({ todoLayout: [['today', 'limited']] }).todoLayout, [['today', 'limited']]);
+});
+
 test('undo restores task and entries without reverting unrelated edits', () => {
   const { run } = client();
   run(`data.tasks = [{id:'a', title:'A'}, {id:'b', title:'B'}];
@@ -298,8 +325,8 @@ test('daily backups retain original data and sanitize today/search fields', () =
   }
 });
 
-function loadServerModule(dir) {
-  const context = vm.createContext({ require, console, Buffer, __dirname:root, process:{env:{DATA_DIR:dir}} });
+function loadServerModule(dir, globals = {}) {
+  const context = vm.createContext({ require, console, Buffer, __dirname:root, process:{env:{DATA_DIR:dir}}, ...globals });
   const source = fs.readFileSync(path.join(root, 'server.js'), 'utf8').replace(/server\.listen\(PORT, HOST,[\s\S]*$/, '');
   vm.runInContext(source, context);
   return { context, run: (code) => vm.runInContext(code, context) };
@@ -445,6 +472,277 @@ test('gantt rows offer the same start and stop timer buttons as the todo tab', (
   assert.ok(!html.includes('data-action="start-timer" data-id="busy"'));
 });
 
+function celebrationClient() {
+  const harness = client();
+  harness.run(`globalThis.celebrated = [];
+    celebrate = (kind, origin, detail) => { celebrated.push({ kind, detail }); };
+    document.querySelectorAll = () => [];`);
+  harness.kinds = () => JSON.parse(harness.run('JSON.stringify(celebrated.map((item) => item.kind))'));
+  harness.details = () => JSON.parse(harness.run('JSON.stringify(celebrated.map((item) => item.detail))'));
+  return harness;
+}
+
+function elementFor(action, id) {
+  return { dataset: { action, id }, getBoundingClientRect: () => ({ left: 10, top: 20, width: 30, height: 40 }) };
+}
+
+function clickOn(listeners, action, id) {
+  const element = elementFor(action, id);
+  listeners.click({ target: { closest: () => element } });
+}
+
+test('start-timer celebrates once and stays silent when the task is already running', () => {
+  const { run, listeners, kinds } = celebrationClient();
+  run(`data.tasks = [{id:'t', title:'T', status:'todo'}]; data.entries = [];`);
+  clickOn(listeners, 'start-timer', 't');
+  assert.deepEqual(kinds(), ['start']);
+  clickOn(listeners, 'start-timer', 't');
+  assert.deepEqual(kinds(), ['start']);
+});
+
+test('stop-timer celebrates with the elapsed time, and stop-all celebrates once for many timers', () => {
+  const { run, listeners, kinds, details } = celebrationClient();
+  run(`data.tasks = [{id:'a', title:'A', status:'in_progress'}, {id:'b', title:'B', status:'in_progress'}, {id:'c', title:'C', status:'in_progress'}];
+    data.entries = [
+      {id:'e1', taskId:'a', start: Date.now() - 60000, end: null},
+      {id:'e2', taskId:'b', start: Date.now() - 60000, end: null},
+      {id:'e3', taskId:'c', start: Date.now() - 60000, end: null}
+    ];`);
+  clickOn(listeners, 'stop-timer', 'e1');
+  assert.deepEqual(kinds(), ['stop']);
+  assert.match(details()[0], /^0:01:/);
+  clickOn(listeners, 'stop-timer', 'e1');
+  assert.deepEqual(kinds(), ['stop']);
+  clickOn(listeners, 'stop-all-timers', null);
+  assert.deepEqual(kinds(), ['stop', 'stop']);
+  assert.equal(details()[1], '2件');
+});
+
+test('completion outranks stop: cycling into done stops the timer with a complete celebration only', () => {
+  const { run, listeners, kinds } = celebrationClient();
+  run(`data.tasks = [{id:'a', title:'A', status:'waiting_review'}];
+    data.entries = [{id:'e', taskId:'a', start: Date.now() - 5000, end: null}];`);
+  clickOn(listeners, 'cycle-status', 'a');
+  assert.equal(run("taskById('a').status"), 'done');
+  assert.notEqual(run("data.entries[0].end"), null);
+  assert.deepEqual(kinds(), ['complete']);
+});
+
+test('cycling through non-done states and leaving done celebrate nothing', () => {
+  const { run, listeners, kinds } = celebrationClient();
+  run(`data.tasks = [{id:'a', title:'A', status:'todo'}]; data.entries = [];`);
+  clickOn(listeners, 'cycle-status', 'a');
+  clickOn(listeners, 'cycle-status', 'a');
+  assert.deepEqual(kinds(), []);
+  clickOn(listeners, 'cycle-status', 'a');
+  assert.deepEqual(kinds(), ['complete']);
+  clickOn(listeners, 'cycle-status', 'a');
+  assert.equal(run("taskById('a').status"), 'todo');
+  assert.deepEqual(kinds(), ['complete']);
+});
+
+test('kanban arrow keys celebrate only when moving into done', () => {
+  const { run, listeners, kinds } = celebrationClient();
+  run(`data.tasks = [{id:'k', title:'K', status:'waiting_review'}]; data.entries = [];`);
+  const card = { dataset: { id: 'k' }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10 }) };
+  const press = (key) => listeners.keydown({
+    key, preventDefault() {},
+    target: { matches: () => false, isContentEditable: false, closest: (selector) => (selector === '.kanban-card' ? card : null) },
+  });
+  press('ArrowRight');
+  assert.deepEqual(kinds(), ['complete']);
+  press('ArrowLeft');
+  assert.equal(run("taskById('k').status"), 'waiting_review');
+  assert.deepEqual(kinds(), ['complete']);
+});
+
+test('kanban drop into done celebrates once and dropping within done does not repeat it', () => {
+  const { run, kinds } = celebrationClient();
+  run(`data.tasks = [{id:'d', title:'D', status:'waiting_review'}]; data.entries = [];`);
+  run(`globalThis.doneColumn = { dataset: { status: 'done' }, querySelectorAll: () => [] };
+    document.elementFromPoint = () => ({ closest: (selector) => (selector === '.kanban-column' ? doneColumn : null) });`);
+  const drag = () => run(`kanbanDrag = { pointerId: 1, taskId: 'd', started: true, overColumn: null,
+    element: { classList: { remove() {} }, style: {}, hasPointerCapture: () => false, releasePointerCapture() {} } };`);
+  drag();
+  run('finishKanbanDrag({ pointerId: 1, clientX: 5, clientY: 6 }, true)');
+  assert.equal(run("taskById('d').status"), 'done');
+  assert.deepEqual(kinds(), ['complete']);
+  drag();
+  run('finishKanbanDrag({ pointerId: 1, clientX: 5, clientY: 6 }, true)');
+  assert.deepEqual(kinds(), ['complete']);
+});
+
+test('stop-at form celebrates stop only when the end time is accepted', () => {
+  const { run, listeners, kinds } = celebrationClient();
+  run("data.entries = [{id:'r', taskId:'a', start:new Date('2020-01-01T10:00').getTime(), end:null}];");
+  const form = (end) => ({ dataset: { actionSubmit: 'stop-at', id: 'r' }, values: { end },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) });
+  listeners.submit({ target: { closest: () => form('2099-01-01T12:00') }, preventDefault() {} });
+  assert.deepEqual(kinds(), []);
+  listeners.submit({ target: { closest: () => form('2020-01-01T11:00') }, preventDefault() {} });
+  assert.deepEqual(kinds(), ['stop']);
+});
+
+test('merge import adds only new ids and keeps existing data', () => {
+  const { run } = client();
+  run(`data.clients = [{id:'c1', name:'既存'}]; data.tasks = [{id:'t1', title:'既存タスク'}];
+    applyMerge(planMerge({clients:[{id:'c1', name:'上書きしない'}, {id:'c2', name:'新規'}], tasks:[{id:'t1', title:'X'}, {id:'t2', title:'新規タスク'}]}));`);
+  assert.equal(run("data.clients.find(c => c.id === 'c1').name"), '既存');
+  assert.equal(run('data.clients.length'), 2);
+  assert.equal(run('data.tasks.length'), 2);
+  run(`applyMerge(planMerge({tasks:[{id:'t2', title:'again'}]}));`);
+  assert.equal(run('data.tasks.length'), 2);
+});
+
+test('pasted checklist lines become separate subtasks', () => {
+  const { run } = client();
+  const lines = run(`parseChecklistLines('- [ ] 一つ目\\n- [x] 二つ目\\n\\n・三つ目\\n1. 四つ目')`);
+  assert.deepEqual([...lines], ['一つ目', '二つ目', '三つ目', '四つ目']);
+  run(`data.tasks = [{id:'t', title:'T'}]; addSubtasks('t', ['a', 'b']);`);
+  assert.equal(run("taskById('t').subtasks.length"), 2);
+});
+
+test('inbox endpoints list sanitized files and move them only with the CSRF header', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-inbox-'));
+  const inbox = path.join(dir, 'imports');
+  fs.mkdirSync(inbox);
+  fs.writeFileSync(path.join(inbox, 'a.json'), JSON.stringify({ tasks: [{ id: 'x', title: 'X', status: 'bogus' }] }));
+  fs.writeFileSync(path.join(inbox, 'broken.json'), '{');
+  const port = await freePort();
+  const child = spawn(process.execPath, [path.join(root, 'server.js')], {
+    env: { ...process.env, PORT: String(port), DATA_DIR: path.join(dir, 'data'), INBOX_DIR: inbox, BROWSER: 'none', NO_OPEN: '1' },
+    stdio: 'ignore',
+  });
+  try {
+    let list;
+    for (let i = 0; i < 50 && !list; i++) {
+      try { list = await (await fetch(`http://127.0.0.1:${port}/api/inbox`)).json(); } catch { await new Promise((r) => setTimeout(r, 100)); }
+    }
+    assert.equal(list.files.length, 2);
+    assert.equal(list.files[0].content.tasks[0].status, 'todo');
+    assert.equal(list.files[1].error, 'invalid');
+    const noHeader = await fetch(`http://127.0.0.1:${port}/api/inbox/done`, { method: 'POST', body: '{"name":"a.json"}' });
+    assert.equal(noHeader.status, 400);
+    const bad = await fetch(`http://127.0.0.1:${port}/api/inbox/done`, { method: 'POST', headers: { 'X-Requested-With': 'enchanter' }, body: '{"name":"../a.json"}' });
+    assert.equal(bad.status, 400);
+    const ok = await fetch(`http://127.0.0.1:${port}/api/inbox/done`, { method: 'POST', headers: { 'X-Requested-With': 'enchanter' }, body: '{"name":"a.json"}' });
+    assert.equal((await ok.json()).moved, true);
+    assert.ok(fs.existsSync(path.join(inbox, '取り込み済み', 'a.json')));
+  } finally {
+    child.kill();
+  }
+});
+
+test('a failed inbox move answers 500 and leaves the server running', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-inbox-'));
+  const inbox = path.join(dir, 'imports');
+  fs.mkdirSync(inbox);
+  fs.writeFileSync(path.join(inbox, 'a.json'), '{}');
+  fs.writeFileSync(path.join(inbox, '取り込み済み'), 'フォルダーを作れなくする');
+  const port = await freePort();
+  const child = spawn(process.execPath, [path.join(root, 'server.js')], {
+    env: { ...process.env, PORT: String(port), DATA_DIR: path.join(dir, 'data'), INBOX_DIR: inbox },
+    stdio: 'ignore',
+  });
+  try {
+    for (let i = 0; i < 50; i++) {
+      try { await fetch(`http://127.0.0.1:${port}/api/inbox`); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
+    }
+    const moved = await fetch(`http://127.0.0.1:${port}/api/inbox/done`, { method: 'POST', headers: { 'X-Requested-With': 'enchanter' }, body: '{"name":"a.json"}' });
+    assert.equal(moved.status, 500);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/inbox`)).status, 200);
+  } finally {
+    child.kill();
+  }
+});
+
+// checkInboxを本物のsave()で動かす。putは1回ごとのPUTの応答ステータス
+function inboxClient(putStatuses) {
+  const harness = client();
+  const log = { puts: 0, moved: [] };
+  const respond = (status, value, revision) => ({
+    status, ok: status < 300, json: async () => value,
+    headers: { get: (name) => (name === 'X-Data-Revision' ? revision : null) },
+  });
+  harness.context.fetch = async (url, options = {}) => {
+    if (url === '/api/inbox') {
+      return respond(200, { files: [{ name: 'a.json', content: { tasks: [{ id: 'inbox-task', title: 'X', status: 'todo' }] } }] });
+    }
+    if (url === '/api/inbox/done') {
+      log.moved.push(JSON.parse(options.body).name);
+      return respond(200, { moved: true });
+    }
+    if (options.method === 'PUT') return respond(putStatuses[log.puts++] ?? 204, null, 'next');
+    return respond(200, { tasks: [] }, 'next');
+  };
+  harness.run("save = realSave; dataRevision = 'old';");
+  harness.hasTask = () => harness.run("data.tasks.some((task) => task.id === 'inbox-task')");
+  return { ...harness, log };
+}
+
+test('checkInbox moves the file only after the import has been saved', async () => {
+  const { run, log, hasTask } = inboxClient([]);
+  await run('checkInbox()');
+  assert.equal(log.puts, 1);
+  assert.deepEqual(log.moved, ['a.json']);
+  assert.ok(hasTask());
+  assert.match(run('ui.inboxNotice'), /タスク 1 件/);
+});
+
+test('checkInbox keeps the file when a 409 throws the import away, then imports it next time', async () => {
+  const { run, log, hasTask } = inboxClient([409]);
+  await run('checkInbox()');
+  assert.equal(log.puts, 1);
+  assert.deepEqual(log.moved, []);
+  assert.equal(hasTask(), false);
+  await run('checkInbox()');
+  assert.deepEqual(log.moved, ['a.json']);
+  assert.ok(hasTask());
+});
+
+test('checkInbox keeps the file when saving fails and saves again before moving it', async () => {
+  const { run, log } = inboxClient([500]);
+  await run('checkInbox()');
+  assert.deepEqual(log.moved, []);
+  await run('checkInbox()');
+  assert.equal(log.puts, 2);
+  assert.deepEqual(log.moved, ['a.json']);
+  assert.equal(run("data.tasks.filter((task) => task.id === 'inbox-task').length"), 1);
+});
+
+test('checkInbox waits while the user is editing', async () => {
+  const { run, log, hasTask } = inboxClient([]);
+  run("ui.editingTask = 'other';");
+  await run('checkInbox()');
+  assert.equal(log.puts, 0);
+  assert.deepEqual(log.moved, []);
+  assert.equal(hasTask(), false);
+});
+
+test('clicking a tag chip toggles the tag filter', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [{id:'t', title:'T', status:'todo', tags:['2人']}];`);
+  const el = { dataset: { action: 'filter-by-tag', tag: '2人' } };
+  const event = { target: { closest: () => el } };
+  listeners.click(event);
+  assert.equal(run('ui.todoFilterTag'), '2人');
+  listeners.click(event);
+  assert.equal(run('ui.todoFilterTag'), '');
+  assert.ok(run('tagChips(data.tasks[0])').includes('data-action="filter-by-tag"'));
+});
+
+test('checklist progress board lists unfinished checklists first', () => {
+  const { run } = client();
+  const html = run(`checklistProgressBoard([
+    {id:'a', title:'Half', status:'todo', subtasks:[{id:'1', title:'x', done:true}, {id:'2', title:'y', done:false}]},
+    {id:'b', title:'None', status:'todo', subtasks:[{id:'3', title:'z', done:false}]},
+    {id:'c', title:'NoList', status:'todo'}
+  ])`);
+  assert.ok(html.indexOf('None') < html.indexOf('Half'));
+  assert.ok(!html.includes('NoList'));
+  assert.ok(html.includes('1/3'));
+});
+
 test('an edit made while an external-change check is running is not dropped silently', async () => {
   const alerts = [];
   const context = vm.createContext({
@@ -470,6 +768,76 @@ test('an edit made while an external-change check is running is not dropped sile
   await vm.runInContext('saveChain', context);
   assert.equal(alerts.length, 1);
   assert.equal(vm.runInContext("data.tasks.map((task) => task.id).join()", context), 'cli-task');
+});
+
+test('deleting synced entries deletes their calendar events and forgets the mapping', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  try {
+    const mapFile = path.join(dir, 'google-sync-map.json');
+    fs.writeFileSync(mapFile, JSON.stringify({ gone: 'ev-gone', kept: 'ev-kept', other: 'ev-other', failing: 'ev-fail' }));
+    const calls = [];
+    const fetch = async (url, options) => {
+      calls.push(`${options.method} ${url.split('/').pop()}`);
+      const status = { 'ev-gone': 410, 'ev-fail': 500 }[url.split('/').pop()] || 204;
+      return { ok: status < 300, status };
+    };
+    const { run } = loadServerModule(dir, { fetch, console: { error() {} } });
+    const result = await run("deleteCalendarEvents('token', ['kept', 'gone', 'failing', 'never-synced'])");
+    assert.deepEqual(calls, ['DELETE ev-kept', 'DELETE ev-gone', 'DELETE ev-fail']);
+    assert.equal(result.deleted, 2);
+    assert.equal(result.failed, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(mapFile, 'utf8')), { other: 'ev-other', failing: 'ev-fail' });
+  } finally {
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
+});
+
+test('delete-entries rejects malformed bodies and requires a Google connection', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  const port = await freePort();
+  const child = spawn(process.execPath, [path.join(root, 'server.js')], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dir },
+    stdio: 'ignore',
+  });
+  try {
+    await waitForServer(port);
+    const request = (body, headers = { 'X-Requested-With': 'enchanter' }) =>
+      httpRequest(port, { method: 'POST', path: '/api/calendar/delete-entries', headers, body });
+    assert.equal((await request(JSON.stringify({ entryIds: ['a'] }), {})).status, 400);
+    for (const body of ['null', '{}', '{"entryIds":"a"}', '{"entryIds":[1]}']) {
+      assert.equal((await request(body)).status, 400);
+    }
+    assert.equal((await request(JSON.stringify({ entryIds: ['a'] }))).status, 409);
+  } finally {
+    child.kill();
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
+});
+
+test('deleting entries or tasks asks the server to delete calendar events; undo re-syncs them', () => {
+  const { run, listeners } = client();
+  run(`var requests = []; var synced = [];
+    fetch = (url, options) => { requests.push({ url, body: JSON.parse(options.body) }); return Promise.resolve(); };
+    syncEntryToGoogle = (entry) => synced.push(entry.id);
+    ui.googleStatus.connected = true;
+    data.tasks = [{id:'a', title:'A'}, {id:'b', title:'B'}];
+    data.entries = [
+      {id:'a1', taskId:'a', start:100, end:200},
+      {id:'b1', taskId:'b', start:100, end:200},
+      {id:'b2', taskId:'b', start:300, end:400}
+    ];`);
+  const button = { dataset: { action: 'del-entry', id: 'a1' } };
+  listeners.click({ target: { closest: () => button } });
+  run("deleteTask('b');");
+  assert.deepEqual(JSON.parse(run('JSON.stringify(requests)')), [
+    { url: '/api/calendar/delete-entries', body: { entryIds: ['a1'] } },
+    { url: '/api/calendar/delete-entries', body: { entryIds: ['b1', 'b2'] } },
+  ]);
+  run('undoDeletion();');
+  assert.equal(run("synced.join(',')"), 'b1,b2');
+
+  run("requests = []; ui.googleStatus.connected = false; deleteTask('b');");
+  assert.equal(run('requests.length'), 0);
 });
 
 test('task links: form input is parsed, unsafe URLs are dropped, chips open in a new tab', () => {
@@ -514,8 +882,6 @@ test('sanitizeData keeps only http(s) links with normalized titles', () => {
   ]);
   assert.deepEqual(sanitizeData({ tasks: [{ id: 'b' }] }).tasks[0].links, []);
 });
-
-/* ---------- 画像候補の比較 ---------- */
 
 const IMG_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png';
 const IMG_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg';

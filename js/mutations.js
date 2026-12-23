@@ -11,28 +11,34 @@ function rememberDeletion(tasks, entries) {
 }
 
 // 既に存在する項目は重複させない。作業記録のタスクが無ければ戻さない。
-// 同じタスクが今も計測中なら、戻す計測中の記録は現在時刻で止める
+// 同じタスクが今も計測中なら、戻す計測中の記録は現在時刻で止める。
+// 削除時にGoogleカレンダーの予定も消しているので、戻した記録は再同期する
 function undoDeletion() {
   const removed = deletionHistory.pop();
   if (!removed) return;
   data.tasks.push(...removed.tasks.filter((task) => !taskById(task.id)));
+  const restored = [];
   for (const entry of removed.entries) {
     if (entryById(entry.id) || !taskById(entry.taskId)) continue;
     if (entry.end === null && runningEntryForTask(entry.taskId)) entry.end = Date.now();
     data.entries.push(entry);
+    restored.push(entry);
   }
   save();
+  restored.forEach(syncEntryToGoogle);
 }
 
 // 複数タスクの並行計測に対応(同じタスクの二重計測のみ防ぐ)。startは計測し忘れ用に過去の時刻を渡せる
+// 計測を実際に開始したらtrueを返す(演出の発火判定に使う)
 function startTimer(taskId, start = Date.now()) {
-  if (runningEntryForTask(taskId)) return;
+  if (runningEntryForTask(taskId)) return false;
   const task = taskById(taskId);
-  if (!task) return;
+  if (!task) return false;
   if (task.status === 'todo' && !isStatusLocked(task)) task.status = 'in_progress';
   data.entries.push({ id: uid(), taskId, start: Math.min(start, Date.now()), end: null });
   save();
   renderAll();
+  return true;
 }
 
 // 計測し忘れ用: 直前に終わった作業記録(どのタスクでもよい)。
@@ -53,25 +59,29 @@ function startTimerFromLastEnd(taskId) {
   if (taskById(taskId)?.status === 'done') return false;
   const start = lastEndedEntryToday()?.end ?? null;
   if (start === null || runningEntryForTask(taskId)) return false;
-  startTimer(taskId, start);
-  return true;
+  return startTimer(taskId, start);
 }
 
+// 実際に停止した作業記録を返す。停止していなければnull
 function stopTimer(entryId) {
   const entry = entryById(entryId);
   if (entry && entry.end === null) {
     entry.end = Date.now();
     save();
     syncEntryToGoogle(entry);
+    return entry;
   }
+  return null;
 }
 
+// 停止した作業記録の一覧を返す
 function stopAllTimers() {
   const now = Date.now();
   const stopped = runningEntries();
   stopped.forEach((entry) => { entry.end = now; });
   save();
   stopped.forEach(syncEntryToGoogle);
+  return stopped;
 }
 
 // 恒常的なタスクの今回分(今日・今週・今月)の済みを切り替える。済みにしたら計測中のタイマーも止める。
@@ -124,6 +134,14 @@ function moveTodoGroup(key, columnIndex, beforeKey) {
   return true;
 }
 
+// 分類エリアの列数(1か2)を変える。変わったらtrue
+function setTodoColumnCount(count) {
+  if (count !== 1 && count !== 2) return false;
+  if (normalizeTodoLayout(data.todoLayout).length === count) return false;
+  data.todoLayout = relayoutTodoColumns(data.todoLayout, count);
+  return true;
+}
+
 // カンバンで複数タスクの並び順を変える。ドロップ先の前後にあるタスクのIDで位置を決める
 function reorderKanbanTask(task, status, beforeId, afterId) {
   if (task.status !== status && !canChangeStatus(task, status)) return false;
@@ -139,10 +157,12 @@ function reorderKanbanTask(task, status, beforeId, afterId) {
 
 // 確認ダイアログは出さない。ゴミ箱の2回クリック(armTaskDelete)で確認し、取り消しバナーで戻せる
 function deleteTask(id) {
-  rememberDeletion(data.tasks.filter((task) => task.id === id), data.entries.filter((entry) => entry.taskId === id));
+  const entries = data.entries.filter((entry) => entry.taskId === id);
+  rememberDeletion(data.tasks.filter((task) => task.id === id), entries);
   data.tasks = data.tasks.filter((task) => task.id !== id);
   data.entries = data.entries.filter((entry) => entry.taskId !== id);
   save();
+  removeEntriesFromGoogle(entries);
   renderAll();
 }
 
@@ -195,6 +215,15 @@ function removeTaskWithAnimation(id, button) {
   };
   row.addEventListener('animationend', (event) => { if (event.target === row) finish(); });
   setTimeout(finish, TASK_REMOVE_ANIMATION_MS + 150); // animationendが来ない場合の保険
+}
+
+function addSubtasks(taskId, titles) {
+  const task = taskById(taskId);
+  if (!task || !titles.length) return;
+  if (!task.subtasks) task.subtasks = [];
+  for (const title of titles) task.subtasks.push({ id: uid(), title, done: false });
+  save();
+  renderAll();
 }
 
 function deleteSubtask(taskId, subtaskId) {

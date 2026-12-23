@@ -11,13 +11,18 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 // テストはvm上でこのファイルを実行するため、相対パスではなく__dirname基準で読み込む
-const { createStore, readJsonSafe, writeJsonAtomic, IMAGE_TYPES } = require(path.join(__dirname, 'store.js'));
+const { createStore, sanitizeData, readJsonSafe, writeJsonAtomic, IMAGE_TYPES } = require(path.join(__dirname, 'store.js'));
 
 // ---- 設定 ----
 const PORT = Number(process.env.PORT) || 8787;
 const HOST = process.env.HOST || '127.0.0.1';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const MAX_BODY = 20 * 1024 * 1024;
+// 秘書(Claude)が置くタスクの受信箱。直下の*.jsonをアプリが開いたときに追加取り込みし、済んだものは下のフォルダーへ移す
+const INBOX_DIR = process.env.INBOX_DIR || path.join(__dirname, 'imports');
+const INBOX_DONE_DIR = path.join(INBOX_DIR, '取り込み済み');
+const INBOX_NAME_RE = /^[^\\/:*?"<>|]+\.json$/;
+const MAX_INBOX_FILE = 2 * 1024 * 1024;
 const store = createStore(DATA_DIR);
 const { writeData } = store;
 
@@ -344,6 +349,32 @@ async function upsertCalendarEvent(accessToken, { entryId, title, project, start
   return createdEvent.id;
 }
 
+// 削除された作業記録に対応するGoogleカレンダーの予定を削除し、対応表からも外す。
+// 対応表に無いエントリ(未同期・計測中)は無視する。カレンダー側で削除済み(404/410)なら成功扱い。
+// 対応表から外しておくことで、取り消し(undo)で戻した記録の再同期は新規作成になる
+async function deleteCalendarEvents(accessToken, entryIds) {
+  const syncMap = readJsonSafe(GOOGLE_SYNC_MAP_FILE, {});
+  let deleted = 0;
+  let failed = 0;
+  for (const entryId of entryIds) {
+    const eventId = syncMap[entryId];
+    if (!eventId) continue;
+    const response = await fetch(`${GOOGLE_EVENTS_URL}/${eventId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (response.ok || response.status === 404 || response.status === 410) {
+      delete syncMap[entryId];
+      deleted++;
+    } else {
+      console.error(`Googleカレンダーの予定削除に失敗しました: ${response.status}`);
+      failed++;
+    }
+  }
+  if (deleted > 0) writeJsonAtomic(GOOGLE_SYNC_MAP_FILE, syncMap);
+  return { deleted, failed };
+}
+
 async function handleOAuthCallback(url, res) {
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
@@ -395,6 +426,26 @@ async function handleSyncEntry(payload, res) {
   }
 }
 
+async function handleDeleteEntries(payload, res) {
+  const { entryIds } = payload;
+  if (!Array.isArray(entryIds) || !entryIds.every((id) => typeof id === 'string' && id !== '')) {
+    sendJson(res, 400, { error: '不正なリクエストです' });
+    return;
+  }
+  try {
+    const accessToken = await getValidAccessToken();
+    if (!accessToken) {
+      sendJson(res, 409, { error: 'Google未連携です' });
+      return;
+    }
+    const result = await deleteCalendarEvents(accessToken, entryIds);
+    sendJson(res, result.failed > 0 ? 502 : 200, { ok: result.failed === 0, ...result });
+  } catch (error) {
+    console.error('Googleカレンダーの予定削除に失敗しました', error);
+    sendJson(res, 502, { error: '予定の削除に失敗しました' });
+  }
+}
+
 function handleGoogleStatus(res) {
   sendJson(res, 200, { configured: !!getGoogleCredentials(), connected: !!getGoogleToken(), expired: isGoogleTokenExpired() });
 }
@@ -424,7 +475,8 @@ function handleGoogleDisconnect(res) {
   sendNoContent(res);
 }
 
-function handleSyncEntryRequest(req, res) {
+// JSONオブジェクトの本文を読み、handler(payload, res) に渡す(不正なJSONなら400)
+function handleJsonRequest(req, res, handler) {
   readBody(req, res, (body) => {
     let payload;
     try {
@@ -433,7 +485,64 @@ function handleSyncEntryRequest(req, res) {
       sendJson(res, 400, { error: '不正なJSONです' });
       return;
     }
-    handleSyncEntry(payload, res).catch((error) => sendInternalError(res, error));
+    handler(payload, res).catch((error) => sendInternalError(res, error));
+  });
+}
+
+// ---- 受信箱(imports/) ----
+
+function isInboxName(name) {
+  return typeof name === 'string' && INBOX_NAME_RE.test(name) && path.basename(name) === name;
+}
+
+// 受信箱のファイルを読み、表示・取り込みに使う前にsanitizeDataで整える。読めないファイルはerrorとして返す
+function listInbox() {
+  if (!fs.existsSync(INBOX_DIR)) return [];
+  return fs.readdirSync(INBOX_DIR, { withFileTypes: true })
+    .filter((dirent) => dirent.isFile() && isInboxName(dirent.name))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(({ name }) => {
+      const file = path.join(INBOX_DIR, name);
+      try {
+        if (fs.statSync(file).size > MAX_INBOX_FILE) return { name, error: 'too_large' };
+        const parsed = parseJsonObject(fs.readFileSync(file, 'utf8'));
+        return { name, content: sanitizeData(parsed) };
+      } catch {
+        return { name, error: 'invalid' };
+      }
+    });
+}
+
+// 取り込み済みのファイルを 取り込み済み/ へ移す。同名があれば時刻を付けて残す
+function markInboxDone(name) {
+  const source = path.join(INBOX_DIR, name);
+  if (!fs.existsSync(source)) return false;
+  fs.mkdirSync(INBOX_DONE_DIR, { recursive: true });
+  let target = path.join(INBOX_DONE_DIR, name);
+  if (fs.existsSync(target)) target = path.join(INBOX_DONE_DIR, name.replace(/\.json$/, `-${Date.now()}.json`));
+  fs.renameSync(source, target);
+  return true;
+}
+
+function handleInboxDoneRequest(req, res) {
+  readBody(req, res, (body) => {
+    let payload;
+    try {
+      payload = parseJsonObject(body);
+    } catch {
+      sendJson(res, 400, { error: '不正なJSONです' });
+      return;
+    }
+    if (!isInboxName(payload.name)) {
+      sendJson(res, 400, { error: '不正なファイル名です' });
+      return;
+    }
+    // readBodyのコールバックは非同期なので、ファイル移動の例外をここで捕まえないとプロセスが落ちる
+    try {
+      sendJson(res, 200, { moved: markInboxDone(payload.name) });
+    } catch (error) {
+      sendInternalError(res, error);
+    }
   });
 }
 
@@ -502,13 +611,28 @@ function routeRequest(req, res) {
     return;
   }
 
+  if (url.pathname === '/api/inbox') {
+    if (allowMethod(req, res, 'GET')) sendJson(res, 200, { files: listInbox() });
+    return;
+  }
+
+  if (url.pathname === '/api/inbox/done') {
+    if (allowMethod(req, res, 'POST') && requireCsrfHeader(req, res)) handleInboxDoneRequest(req, res);
+    return;
+  }
+
   if (url.pathname === '/api/google/disconnect') {
     if (allowMethod(req, res, 'POST') && requireCsrfHeader(req, res)) handleGoogleDisconnect(res);
     return;
   }
 
   if (url.pathname === '/api/calendar/sync-entry') {
-    if (allowMethod(req, res, 'POST') && requireCsrfHeader(req, res)) handleSyncEntryRequest(req, res);
+    if (allowMethod(req, res, 'POST') && requireCsrfHeader(req, res)) handleJsonRequest(req, res, handleSyncEntry);
+    return;
+  }
+
+  if (url.pathname === '/api/calendar/delete-entries') {
+    if (allowMethod(req, res, 'POST') && requireCsrfHeader(req, res)) handleJsonRequest(req, res, handleDeleteEntries);
     return;
   }
 
