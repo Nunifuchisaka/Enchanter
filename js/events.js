@@ -469,6 +469,9 @@ document.addEventListener('click', (event) => {
     case 'export-backup':
       downloadFile(`enchanter-backup-${todayStr()}.json`, JSON.stringify(data, null, 2), 'application/json');
       return;
+    case 'export-backup-images':
+      exportBackupWithImages();
+      return;
     case 'tl-shift':
       ui.timelineDate = addDays(ui.timelineDate, Number(element.dataset.days));
       break;

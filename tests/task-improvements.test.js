@@ -1668,3 +1668,26 @@ test('deleted tasks go to a saved trash that can be restored after reloading, an
   assert.deepEqual(trash.map((item) => item.id), ['new']);
   assert.equal(trash[0].tasks[0].status, 'todo');
 });
+
+test('a backup with images re-uploads the referenced images and renames the references', async () => {
+  const { run } = client();
+  const A = 'a'.repeat(32) + '.png';
+  const B = 'b'.repeat(32) + '.jpg';
+  run(`var uploads = 0;
+    fetch = async (url) => ({ blob: async () => ({ type: 'image/png', url }) });
+    uploadImageFile = async (blob) => { uploads++; if (blob.url.includes('FAIL')) throw new Error('x'); return 'c'.repeat(32) + '.png'; };
+    var parsed = {
+      tasks: [{ id: 't', images: [{ id: 'i1', file: '${A}' }, { id: 'i2', file: '${B}' }, { id: 'i3', url: 'https://example.com/x.png' }] }],
+      trash: [{ id: 'x', deletedAt: 1, tasks: [{ id: 'u', images: [{ id: 'i4', file: '${A}' }] }], entries: [] }],
+      imageFiles: { '${A}': 'data:image/png;base64,AAAA', '${B}': 'data:image/jpeg;base64,FAIL', 'unused.png': 'data:image/png;base64,AAAA' }
+    };`);
+  assert.deepEqual(JSON.parse(run('JSON.stringify(referencedImageFiles(parsed))')).sort(), [A, B].sort());
+  const result = JSON.parse(await run('restoreBackupImages(parsed).then((r) => JSON.stringify(r))'));
+  assert.deepEqual(result, { restored: 1, failed: 1 });
+  assert.equal(run('parsed.tasks[0].images[0].file'), 'c'.repeat(32) + '.png');
+  assert.equal(run('parsed.tasks[0].images[1].file'), B, '保存できなかった画像は元の名前のまま');
+  assert.equal(run('parsed.trash[0].tasks[0].images[0].file'), 'c'.repeat(32) + '.png');
+  assert.equal(run('uploads'), 2);
+  // imageFilesが無いバックアップは何もしない
+  assert.deepEqual(JSON.parse(await run('restoreBackupImages({ tasks: [] }).then((r) => JSON.stringify(r))')), { restored: 0, failed: 0 });
+});
