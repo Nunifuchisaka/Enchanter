@@ -250,7 +250,8 @@ function sanitizeTodoLayout(layout) {
   return seen.size ? columns : null;
 }
 
-// ゴミ箱(削除したタスク・作業記録)。30日を過ぎたものと、新しい方から50件を超えた分は保存時に捨てる
+// ゴミ箱(削除したタスク・作業記録)。30日を過ぎたものと、新しい方から50件を超えた分は保存時に捨てる。
+// 画面の表示(js/constants.jsのTRASH_MAX_ITEMS/TRASH_KEEP_DAYS)と同じ値にそろえること
 const TRASH_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const TRASH_MAX_ITEMS = 50;
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);

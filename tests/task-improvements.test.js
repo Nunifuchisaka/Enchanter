@@ -1746,3 +1746,34 @@ test('desktop notifications pick long timers, tasks due today and unfinished rep
   // 通知がオフ(またはブラウザが非対応)なら何も出さない
   assert.equal(run('checkNotifications()'), 0);
 });
+
+test('a stale sleep gap whose timers were stopped elsewhere does not hide a new one', () => {
+  const { run } = client();
+  const t0 = Date.now() - 5 * 3600000;
+  run(`data.tasks.push({ id: 't1', title: 'A', status: 'in_progress' });
+    data.entries.push({ id: 'e1', taskId: 't1', start: ${t0}, end: null });`);
+  assert.equal(run(`noteTickGap(${t0} + 3600000, ${t0} + 7200000)`), true);
+  // CLIなどで止められ、後で新しく始めた計測中に再びスリープした
+  run(`entryById('e1').end = ${t0} + 7300000;
+    data.entries.push({ id: 'e2', taskId: 't1', start: ${t0} + 8000000, end: null });`);
+  assert.equal(run(`noteTickGap(${t0} + 9000000, ${t0} + 12000000)`), true);
+  assert.equal(run('ui.sleepGap.from'), t0 + 9000000);
+  assert.match(run('sleepBannerHtml()'), /計測中の1件/);
+});
+
+test('merge import does not upload images only referenced from the trash', async () => {
+  const { run } = client();
+  const A = 'a'.repeat(32) + '.png';
+  const B = 'b'.repeat(32) + '.png';
+  run(`var uploads = 0;
+    fetch = async () => ({ blob: async () => ({ type: 'image/png' }) });
+    uploadImageFile = async () => { uploads++; return 'c'.repeat(32) + '.png'; };
+    var parsed = {
+      tasks: [{ id: 't', images: [{ id: 'i1', file: '${A}' }] }],
+      trash: [{ id: 'x', deletedAt: 1, tasks: [{ id: 'u', images: [{ id: 'i2', file: '${B}' }] }], entries: [] }],
+      imageFiles: { '${A}': 'data:image/png;base64,AAAA', '${B}': 'data:image/png;base64,AAAA' }
+    };`);
+  assert.deepEqual(JSON.parse(await run('restoreBackupImages(parsed, false).then((r) => JSON.stringify(r))')), { restored: 1, failed: 0 });
+  assert.equal(run('uploads'), 1);
+  assert.equal(run('parsed.trash[0].tasks[0].images[0].file'), B);
+});
