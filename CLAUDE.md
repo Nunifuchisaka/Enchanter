@@ -67,7 +67,7 @@ Enchanterはセルフホスト・単一ユーザー向けのタスク管理 + �
 
 信頼境界は「ポートに到達できる者すべて」。
 
-- 状態変更系エンドポイント(`PUT /api/data`、`POST /api/images`、`POST /api/google/disconnect`、`POST /api/calendar/sync-entry`、`POST /api/calendar/delete-entries`、`POST /api/inbox/done`)は`requireCsrfHeader()`で`X-Requested-With: enchanter`を必須にしている。サーバーは`OPTIONS`に応答せずCORSヘッダーも返さないので、外部サイトからのCSRFを防げる。新しい状態変更系エンドポイントも同じチェックを入れ、クライアントの`fetch()`にも同ヘッダーを付ける
+- 状態変更系エンドポイント(`PUT /api/data`、`POST /api/images`、`POST /api/google/disconnect`、`POST /api/calendar/sync-entry`、`POST /api/calendar/delete-entries`、`POST /api/inbox/done`、`POST /api/open-local`)は`requireCsrfHeader()`で`X-Requested-With: enchanter`を必須にしている。サーバーは`OPTIONS`に応答せずCORSヘッダーも返さないので、外部サイトからのCSRFを防げる。新しい状態変更系エンドポイントも同じチェックを入れ、クライアントの`fetch()`にも同ヘッダーを付ける
 - データファイルへの書き込みは必ず`store.js`の`writeData()`(内部で`sanitizeData()`を通す)を使う。`color`・`estimateMinutes`などクライアントが`esc()`なしでHTML属性に埋め込む値はここで形式を強制している。HTML属性に描画する列挙型の項目を追加するときは、サーバー側で検証するか描画時に`esc()`する
 - 静的ファイルは`/`・`/index.html`と、`/js/`・`/css/`直下の英小文字・数字・ハイフン名のファイルだけを配信する(`staticRouteFor()`)
 - 画像候補(`POST /api/images`)は中身のバイト列で形式を判定し(`detectImageType`)、PNG/JPEG/GIF/WebP/AVIFだけを`data/images/<32桁16進>.<拡張子>`に保存する。SVGはスクリプトを含められるので受け付けない。配信(`GET /api/images/<file>`)はファイル名の形式を固定し、`nosniff`とCSP(`sandbox`)を付ける

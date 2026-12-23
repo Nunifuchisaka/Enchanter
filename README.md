@@ -155,6 +155,7 @@ node cli.js img <id> pick 2                        # 2番の候補を採用
 | POST | `/api/google/disconnect` | Google連携を解除 |
 | POST | `/api/calendar/sync-entry` | 1件の作業記録をGoogleカレンダーに反映(作成/更新) |
 | POST | `/api/calendar/delete-entries` | 削除した作業記録(`entryIds`)に対応するGoogleカレンダーの予定を削除 |
+| POST | `/api/open-local` | 資料リンクに登録したローカルファイルをサーバーのPCの既定のアプリで開く |
 | POST | `/api/images` | 画像候補の画像を保存(本体をそのまま送る。`{ file }`を返す) |
 | GET | `/api/images/<file>` | 保存した画像を取得 |
 
@@ -178,7 +179,9 @@ node cli.js img <id> pick 2                        # 2番の候補を採用
 
 `tags` はタスクに付ける自由入力のラベル(文字列配列)です。タグのマスタは持たず、全タスクの`tags`から使用中の一覧を導出します。
 
-`links` はタスクの資料リンク(`url`と任意の`title`)の配列です。`url`はhttp/httpsのみ保存されます。画面ではタスクの編集フォーム(または新規作成の詳細設定)に1行1件で「タイトル URL」またはURLだけを入力し、タスク行のリンクをクリックすると新しいタブで開きます。
+`links` はタスクの資料リンク(`url`と任意の`title`)の配列です。`url`はhttp/httpsとローカルファイル(`file:`)のみ保存されます。画面ではタスクの編集フォーム(または新規作成の詳細設定)に1行1件で「タイトル URL」またはURLだけを入力し、タスク行のリンクをクリックすると新しいタブで開きます。
+
+ローカルファイルは「イントロ動画 D:\YouTube\talk-intro.mp4」のようにWindowsの絶対パス(`D:/...`や`file:///D:/...`も可)を行末に書くと、`file:///D:/YouTube/talk-intro.mp4`の形で保存されます(CLIでは`-l "タイトル D:\path\file.mp4"`)。クリックするとEnchanterのサーバーがそのPCの既定のアプリで開きます。開けるのは資料リンクに登録した、動画・音声・画像・PDF・テキスト(mp4 mov mkv webm m4v avi wav mp3 m4a flac ogg png jpg jpeg gif webp pdf txt srt md)のファイルだけです。
 
 `images` はタスクの画像候補の配列です。`file`は`data/images/`に保存した画像のファイル名、`url`は外部の画像(http/httpsのみ)で、どちらか一方を持ちます。`mark`は`"good"`(有力)/`"out"`(外す)/`null`、`label`(名前)と`note`(メモ)は任意です。`pickedImageId`は採用した候補の`id`(未決定は`null`)です。
 

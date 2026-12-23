@@ -23,10 +23,17 @@ function taskImages(task) {
   return task && Array.isArray(task.images) ? task.images : [];
 }
 
+// 外部画像のURL。資料リンクのsafeLinkUrlはローカルファイル(file:)も通すので、画像候補ではhttp(s)だけに絞る
+// (store.jsのsanitizeImages(safeHttpUrl)と同じ規則。file:を候補にすると保存時に捨てられる)
+function safeImageUrl(value) {
+  const url = safeLinkUrl(value);
+  return url && /^https?:\/\//.test(url) ? url : null;
+}
+
 // <img src>に入れるURL。保存済みファイルはサーバー経由、外部画像はhttp(s)のときだけ
 function imageSrc(image) {
   if (image.file && IMAGE_FILE_PATTERN.test(image.file)) return `/api/images/${image.file}`;
-  return image.url ? safeLinkUrl(image.url) : null;
+  return image.url ? safeImageUrl(image.url) : null;
 }
 
 // 候補の表示名。名前が無ければ番号(1始まり)
@@ -53,7 +60,7 @@ function visibleCompareImages(task) {
 // 資料リンクのうち、まだ候補になっていない画像URL
 function linkImageCandidates(task) {
   const existing = new Set(taskImages(task).map((image) => image.url).filter(Boolean));
-  return (task.links || []).filter((link) => link && IMAGE_URL_RE.test(link.url) && safeLinkUrl(link.url) && !existing.has(link.url));
+  return (task.links || []).filter((link) => link && IMAGE_URL_RE.test(link.url) && safeImageUrl(link.url) && !existing.has(link.url));
 }
 
 // 候補を追加する。sourcesは{ file }か{ url, label }。URLの重複は追加しない。追加した候補を返す
@@ -62,7 +69,7 @@ function addTaskImages(task, sources) {
   const added = [];
   for (const source of sources) {
     const file = source.file && IMAGE_FILE_PATTERN.test(source.file) ? source.file : null;
-    const url = file ? null : (source.url ? safeLinkUrl(source.url) : null);
+    const url = file ? null : (source.url ? safeImageUrl(source.url) : null);
     if (!file && !url) continue;
     if (url && task.images.some((image) => image.url === url)) continue;
     const image = { id: uid(), file, url, label: source.label || null, note: null, mark: null, addedAt: Date.now() };
