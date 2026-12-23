@@ -366,8 +366,7 @@ document.addEventListener('click', (event) => {
       if (!task) return;
       const origin = centerOf(element);
       const wasDone = task.status === 'done';
-      setTaskStatus(task, nextTaskStatus(task.status));
-      save();
+      if (setTaskStatus(task, nextTaskStatus(task.status))) save();
       if (!wasDone && task.status === 'done') celebration = { kind: 'complete', origin };
       break;
     }
@@ -680,6 +679,7 @@ document.addEventListener('submit', (event) => {
       task.projectId = formData.get('projectId') || null;
       task.categoryId = formData.get('categoryId') || null;
       task.repeat = formData.get('repeat') || null;
+      resetLockedStatus(task);
       task.estimateMinutes = parseEstimate(formData.get('estimateMinutes'));
       task.importance = parseLevel(formData.get('importance'));
       task.weight = parseLevel(formData.get('weight'));
@@ -1014,8 +1014,7 @@ function finishKanbanDrag(event, commit) {
   const task = taskById(drag.taskId);
   if (!task) return;
   const wasDone = task.status === 'done';
-  reorderKanbanTask(task, column.dataset.status, position.before?.dataset.id, position.after?.dataset.id);
-  save();
+  if (reorderKanbanTask(task, column.dataset.status, position.before?.dataset.id, position.after?.dataset.id)) save();
   renderAll();
   if (!wasDone && task.status === 'done') celebrate('complete', { x: event.clientX, y: event.clientY });
 }
@@ -1079,7 +1078,9 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     const origin = centerOf(kanbanCardTarget);
     const wasDone = task.status === 'done';
-    if (setTaskStatus(task, TASK_STATUS_ORDER[nextIndex])) {
+    // 完了済みの恒常的なタスクは、←で途中の状態を飛ばして未着手へ戻す
+    const nextStatus = canRevertToTodo(task) && event.key === 'ArrowLeft' ? 'todo' : TASK_STATUS_ORDER[nextIndex];
+    if (setTaskStatus(task, nextStatus)) {
       save();
       renderAll();
       if (!wasDone && task.status === 'done') celebrate('complete', origin);
