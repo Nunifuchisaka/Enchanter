@@ -60,6 +60,8 @@ function renderAll() {
     if (nextFocus) nextFocus.focus({ preventScroll: true });
   }
 
+  renderCompareRoot();
+
   if (ui.inboxNotice) {
     view.insertAdjacentHTML('afterbegin', `<div class="undo-banner inbox-banner" role="status">${esc(ui.inboxNotice)} <button class="btn" data-action="dismiss-inbox-notice">閉じる</button></div>`);
   }
@@ -71,19 +73,58 @@ function renderAll() {
   history.replaceState(null, '', location.pathname + location.search + buildHash());
 }
 
+// 画像候補の比較ボード(全画面)。再描画で一覧のスクロール位置とフォーカスが飛ばないよう引き継ぐ
+function renderCompareRoot() {
+  const root = document.getElementById('compare-root');
+  if (!root) return;
+  const body = root.querySelector('.compare-body');
+  const scrollTop = body ? body.scrollTop : 0;
+  const active = document.activeElement;
+  const focused = active && root.contains(active) && active.dataset && active.dataset.action ? {
+    action: active.dataset.action, id: active.dataset.id || '', mark: active.dataset.mark || '', value: active.dataset.value || '',
+  } : null;
+  const html = renderCompareOverlay();
+  root.innerHTML = html;
+  document.body.classList.toggle('compare-open', Boolean(html));
+  // 全画面で開いている間は、背後の画面にTabでフォーカスが移らないようにする
+  document.querySelectorAll('.app-header, #view').forEach((element) => { element.inert = Boolean(html); });
+  const nextBody = root.querySelector('.compare-body');
+  if (nextBody) nextBody.scrollTop = scrollTop;
+  if (focused) {
+    const next = [...root.querySelectorAll(`[data-action="${focused.action}"]`)].find((element) =>
+      (element.dataset.id || '') === focused.id && (element.dataset.mark || '') === focused.mark && (element.dataset.value || '') === focused.value);
+    if (next) next.focus({ preventScroll: true });
+  } else if (html && !root.contains(document.activeElement)) {
+    // 開いた直後はボード内にフォーカスを移し、キー操作(Esc・矢印)がすぐ効くようにする
+    const overlay = root.querySelector('.compare-overlay');
+    if (overlay) overlay.focus({ preventScroll: true });
+  }
+}
+
 // 計測中の作業を画面上部にまとめて表示する
 function renderRunningBox() {
   const box = document.getElementById('running-box');
   const running = runningEntries();
-  if (!running.length) {
-    box.innerHTML = '';
-    return;
-  }
   const pills = running.map(runningPillHtml).join('');
   const stopAll = running.length > 1
     ? '<button class="btn btn-quiet danger" data-action="stop-all-timers">すべて停止</button>'
     : '';
-  box.innerHTML = pills + stopAll;
+  box.innerHTML = pills + stopAll + googleSyncWarningHtml();
+}
+
+// Googleカレンダーへの同期に失敗した記録があるときだけ出す小さな警告。押すと管理タブ(詳細・再試行)へ
+function googleSyncWarningHtml() {
+  const parts = [];
+  const failures = ui.googleSyncFailures;
+  if (failures.length) {
+    const latest = failures[failures.length - 1];
+    parts.push(`<button class="sync-warning" data-action="tab" data-tab="manage" title="${esc(`${fmtTime(latest.at)} ${latest.error}`)}">⚠ カレンダー同期失敗 ${failures.length}件</button>`);
+  }
+  // Googleの承認が期限切れ(テスト公開の7日失効など)で連携が切れた状態
+  if (ui.googleStatus.configured && ui.googleStatus.expired && !ui.googleStatus.connected) {
+    parts.push('<button class="sync-warning" data-action="tab" data-tab="manage" title="Googleの承認の期限が切れました。管理タブから連携し直してください">⚠ カレンダー連携切れ</button>');
+  }
+  return parts.join('');
 }
 
 function runningPillHtml(entry) {
