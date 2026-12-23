@@ -516,6 +516,21 @@ function isInboxName(name) {
   return typeof name === 'string' && INBOX_NAME_RE.test(name) && path.basename(name) === name;
 }
 
+// idのない項目に、中身から決まるidを付ける。取り込みに失敗して読み直しても同じidになり、二重に追加されない
+const INBOX_ID_KEYS = ['clients', 'categories', 'projects', 'tasks', 'entries', 'filters'];
+function withStableIds(parsed) {
+  const result = { ...parsed };
+  for (const key of INBOX_ID_KEYS) {
+    if (!Array.isArray(parsed[key])) continue;
+    result[key] = parsed[key].map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item) || (typeof item.id === 'string' && item.id)) return item;
+      const hash = crypto.createHash('sha256').update(`${key}\n${JSON.stringify(item)}`).digest('hex').slice(0, 16);
+      return { ...item, id: `inbox-${hash}` };
+    });
+  }
+  return result;
+}
+
 // 受信箱のファイルを読み、表示・取り込みに使う前にsanitizeDataで整える。読めないファイルはerrorとして返す
 function listInbox() {
   if (!fs.existsSync(INBOX_DIR)) return [];
@@ -527,7 +542,7 @@ function listInbox() {
       try {
         if (fs.statSync(file).size > MAX_INBOX_FILE) return { name, error: 'too_large' };
         const parsed = parseJsonObject(fs.readFileSync(file, 'utf8'));
-        return { name, content: sanitizeData(parsed) };
+        return { name, content: sanitizeData(withStableIds(parsed)) };
       } catch {
         return { name, error: 'invalid' };
       }

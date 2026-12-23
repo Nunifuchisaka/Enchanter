@@ -1590,3 +1590,48 @@ test('calendar deletes keep mappings written meanwhile and calendar tasks run on
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('items without an id get the same id on every import, so importing twice adds them once', () => {
+  const { run } = client();
+  run(`data.tasks = []; data.categories = [];
+    var file = { tasks: [{ title: 'IDなし', status: 'todo' }], categories: [{ name: 'X' }] };
+    applyMerge(planMerge(file));`);
+  assert.equal(run('data.tasks.length'), 1);
+  assert.match(run('data.tasks[0].id'), /^imp-[0-9a-f]{16}$/);
+  const second = JSON.parse(run('JSON.stringify(planMerge(file))'));
+  assert.equal(second.tasks.added.length, 0);
+  assert.equal(second.categories.added.length, 0);
+  run('applyMerge(planMerge(file));');
+  assert.equal(run('data.tasks.length'), 1);
+  // 中身が違えば別のid
+  assert.notEqual(run("stableImportId('tasks', {title:'a'})"), run("stableImportId('tasks', {title:'b'})"));
+});
+
+test('the server gives inbox items without an id a stable id before sanitizing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  try {
+    const { run } = loadServerModule(dir);
+    const first = JSON.parse(run("JSON.stringify(withStableIds({ tasks: [{ title: 'A' }, { id: 'keep', title: 'B' }], categories: [{ name: 'C' }], notes: 'x' }))"));
+    const again = JSON.parse(run("JSON.stringify(withStableIds({ tasks: [{ title: 'A' }], categories: [{ name: 'C' }] }))"));
+    assert.match(first.tasks[0].id, /^inbox-[0-9a-f]{16}$/);
+    assert.equal(first.tasks[0].id, again.tasks[0].id);
+    assert.equal(first.categories[0].id, again.categories[0].id);
+    assert.equal(first.tasks[1].id, 'keep');
+    assert.equal(first.notes, 'x');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an unreadable inbox file is reported once per page, not on every check', async () => {
+  const harness = client();
+  harness.context.fetch = async (url) => ({
+    status: 200, ok: true, headers: { get: () => null },
+    json: async () => (url === '/api/inbox' ? { files: [{ name: 'broken.json', error: 'invalid' }] } : {}),
+  });
+  await harness.run('checkInbox()');
+  assert.match(harness.run('ui.inboxNotice'), /broken\.json/);
+  harness.run("ui.inboxNotice = '';");
+  await harness.run('checkInbox()');
+  assert.equal(harness.run('ui.inboxNotice'), '');
+});

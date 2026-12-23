@@ -106,6 +106,19 @@ function importBackup(file) {
 const MERGE_KEYS = ['clients', 'categories', 'projects', 'tasks', 'entries', 'filters'];
 const MERGE_LABELS = { clients: 'クライアント', categories: 'カテゴリ', projects: 'プロジェクト', tasks: 'タスク', entries: '作業記録', filters: '保存済みフィルター' };
 
+// idのない項目のid。中身から決めるので、同じファイルを何度読み込んでも同じidになり重複しない(FNV-1aを2本つなげた16桁)
+function stableImportId(key, item) {
+  const text = `${key}\n${JSON.stringify(item)}`;
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ code, 0x5bd1e995) >>> 0;
+  }
+  return `imp-${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`;
+}
+
 function planMerge(incoming) {
   const plan = {};
   for (const key of MERGE_KEYS) {
@@ -114,8 +127,9 @@ function planMerge(incoming) {
     const added = [];
     let skipped = 0;
     for (const item of items) {
-      if (item.id && existingIds.has(item.id)) { skipped++; continue; }
-      const copy = { ...item, id: item.id || uid() };
+      const id = item.id || stableImportId(key, item);
+      if (existingIds.has(id)) { skipped++; continue; }
+      const copy = { ...item, id };
       existingIds.add(copy.id);
       added.push(copy);
     }
