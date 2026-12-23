@@ -250,6 +250,26 @@ function sanitizeTodoLayout(layout) {
   return seen.size ? columns : null;
 }
 
+// ゴミ箱(削除したタスク・作業記録)。30日を過ぎたものと、新しい方から50件を超えた分は保存時に捨てる
+const TRASH_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const TRASH_MAX_ITEMS = 50;
+const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function sanitizeTrash(trash, now = Date.now()) {
+  if (!Array.isArray(trash)) return [];
+  return trash
+    .filter((item) => isPlainObject(item) && Number.isFinite(item.deletedAt) && now - item.deletedAt < TRASH_KEEP_MS)
+    .map((item) => ({
+      id: ensureId(item.id),
+      deletedAt: item.deletedAt,
+      tasks: (Array.isArray(item.tasks) ? item.tasks : []).filter(isPlainObject).map(sanitizeTask),
+      entries: (Array.isArray(item.entries) ? item.entries : []).filter(isPlainObject),
+    }))
+    .filter((item) => item.tasks.length || item.entries.length)
+    .sort((a, b) => b.deletedAt - a.deletedAt)
+    .slice(0, TRASH_MAX_ITEMS);
+}
+
 function sanitizeData(raw) {
   return {
     clients: raw.clients || [],
@@ -259,6 +279,7 @@ function sanitizeData(raw) {
     entries: raw.entries || [],
     filters: sanitizeFilters(raw.filters),
     todoLayout: sanitizeTodoLayout(raw.todoLayout),
+    trash: sanitizeTrash(raw.trash),
   };
 }
 

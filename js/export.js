@@ -73,10 +73,79 @@ function exportEntriesCsv() {
   downloadFile(`enchanter-entries_${ui.reportFrom}_${ui.reportTo}.csv`, toCsv(rows), 'text/csv');
 }
 
+/* ----- 画像を含めたバックアップ ----- */
+
+// データ(タスクとゴミ箱のタスク)が参照している、サーバーに保存した画像のファイル名
+function referencedImageFiles(source) {
+  const files = new Set();
+  const tasks = [...(source.tasks || []), ...(source.trash || []).flatMap((item) => item.tasks || [])];
+  tasks.forEach((task) => (task.images || []).forEach((image) => {
+    if (image && typeof image.file === 'string' && IMAGE_FILE_PATTERN.test(image.file)) files.add(image.file);
+  }));
+  return [...files];
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+// 全データに、参照している画像そのもの(data URL)をimageFilesとして足して書き出す。別の環境へ移すとき用
+async function exportBackupWithImages() {
+  const imageFiles = {};
+  const missing = [];
+  for (const file of referencedImageFiles(data)) {
+    try {
+      const response = await fetch(`/api/images/${file}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      imageFiles[file] = await blobToDataUrl(await response.blob());
+    } catch (error) {
+      console.error('画像を読み込めませんでした', file, error);
+      missing.push(file);
+    }
+  }
+  downloadFile(`enchanter-backup-with-images-${todayStr()}.json`, JSON.stringify({ ...data, imageFiles }, null, 2), 'application/json');
+  if (missing.length) alert(`${missing.length} 件の画像は見つからなかったため含めていません。`);
+}
+
+// 読み込むJSONにimageFilesがあれば、画像をサーバーへ保存し直し、参照しているファイル名を新しい名前に付け替える(parsedを書き換える)。
+// 保存できなかった画像は元の名前のまま残す(同じ環境なら既にある画像がそのまま表示される)
+async function restoreBackupImages(parsed) {
+  const imageFiles = parsed.imageFiles;
+  if (!imageFiles || typeof imageFiles !== 'object' || Array.isArray(imageFiles)) return { restored: 0, failed: 0 };
+  const renamed = new Map();
+  let failed = 0;
+  for (const file of referencedImageFiles(parsed)) {
+    const dataUrl = imageFiles[file];
+    if (typeof dataUrl !== 'string' || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(dataUrl)) continue;
+    try {
+      const blob = await (await fetch(dataUrl)).blob();
+      renamed.set(file, await uploadImageFile(blob));
+    } catch (error) {
+      console.error('画像を保存できませんでした', file, error);
+      failed++;
+    }
+  }
+  const tasks = [...(parsed.tasks || []), ...(Array.isArray(parsed.trash) ? parsed.trash : []).flatMap((item) => (item && item.tasks) || [])];
+  tasks.forEach((task) => (task && Array.isArray(task.images) ? task.images : []).forEach((image) => {
+    if (image && renamed.has(image.file)) image.file = renamed.get(image.file);
+  }));
+  return { restored: renamed.size, failed };
+}
+
+function imageRestoreNote(result) {
+  if (!result.restored && !result.failed) return '';
+  return `\n画像 ${result.restored} 件を復元しました${result.failed ? `(${result.failed} 件は保存できませんでした)` : ''}。`;
+}
+
 // バックアップJSONを読み込み、確認のうえ全データを置き換える
 function importBackup(file) {
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const parsed = JSON.parse(String(reader.result));
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('invalid shape');
@@ -89,10 +158,14 @@ function importBackup(file) {
         + `インポート: タスク ${next.tasks.length} 件・作業記録 ${next.entries.length} 件\n`
         + 'よろしいですか?';
       if (!confirm(message)) return;
+      // 画像入りのバックアップなら、画像を保存し直してから置き換える(nextはparsedの画像の配列を共有している)
+      const images = await restoreBackupImages(parsed);
       data = next;
       deletionHistory.length = 0;
       save();
       renderAll();
+      const note = imageRestoreNote(images);
+      if (note) alert(note.trim());
     } catch (error) {
       console.error('バックアップの読み込みに失敗しました', error);
       alert('バックアップファイルを読み込めませんでした。エクスポートしたJSONファイルか確認してください。');
@@ -106,6 +179,19 @@ function importBackup(file) {
 const MERGE_KEYS = ['clients', 'categories', 'projects', 'tasks', 'entries', 'filters'];
 const MERGE_LABELS = { clients: 'クライアント', categories: 'カテゴリ', projects: 'プロジェクト', tasks: 'タスク', entries: '作業記録', filters: '保存済みフィルター' };
 
+// idのない項目のid。中身から決めるので、同じファイルを何度読み込んでも同じidになり重複しない(FNV-1aを2本つなげた16桁)
+function stableImportId(key, item) {
+  const text = `${key}\n${JSON.stringify(item)}`;
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ code, 0x5bd1e995) >>> 0;
+  }
+  return `imp-${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`;
+}
+
 function planMerge(incoming) {
   const plan = {};
   for (const key of MERGE_KEYS) {
@@ -114,8 +200,9 @@ function planMerge(incoming) {
     const added = [];
     let skipped = 0;
     for (const item of items) {
-      if (item.id && existingIds.has(item.id)) { skipped++; continue; }
-      const copy = { ...item, id: item.id || uid() };
+      const id = item.id || stableImportId(key, item);
+      if (existingIds.has(id)) { skipped++; continue; }
+      const copy = { ...item, id };
       existingIds.add(copy.id);
       added.push(copy);
     }
@@ -133,7 +220,7 @@ function applyMerge(plan) {
 
 function mergeImport(file) {
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const parsed = JSON.parse(String(reader.result));
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('invalid shape');
@@ -149,9 +236,12 @@ function mergeImport(file) {
         return;
       }
       if (!confirm(`現在のデータはそのまま残し、次の内容を追加します。\n${lines.join('\n')}\nよろしいですか?`)) return;
+      const images = await restoreBackupImages(parsed);
       applyMerge(plan);
       save();
       renderAll();
+      const note = imageRestoreNote(images);
+      if (note) alert(note.trim());
     } catch (error) {
       console.error('追加インポートに失敗しました', error);
       alert('ファイルを読み込めませんでした。Enchanter形式のJSONファイルか確認してください。');

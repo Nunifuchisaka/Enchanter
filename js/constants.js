@@ -23,6 +23,8 @@ const WEEKDAY_LABELS = ['日', '月', '火', '水', '木', '金', '土'];
 
 // 計測中がこの時間を超えたら「止め忘れ」の警告を出す
 const LONG_TIMER_WARNING_MS = 8 * MS_PER_HOUR;
+// 経過時間の更新(1秒ごと)がこれ以上止まっていたら、PCのスリープなどとみなして計測の扱いを尋ねる
+const SLEEP_GAP_MS = 5 * MS_PER_MINUTE;
 
 // タスクの状態。状態切替ボタンとカンバンの矢印キーはこの順で移動する
 const TASK_STATUS_ORDER = ['todo', 'in_progress', 'waiting_review', 'done'];
@@ -40,6 +42,10 @@ const LEVEL_FIELDS = {
   importance: { labels: ['指定なし', '低', '中', '高'], formLabel: '重要度', chipLabel: '重要度' },
   weight: { labels: ['指定なし', '軽い', 'ふつう', '重い'], formLabel: '重さ', chipLabel: '重さ' },
 };
+
+// ゴミ箱に残す件数(日数はサーバーのstore.jsで30日)
+const TRASH_MAX_ITEMS = 50;
+const TRASH_KEEP_DAYS = 30;
 
 const REPEAT_LABELS = { daily: '毎日', weekly: '毎週', monthly: '毎月' };
 // 恒常的なタスクの「今回分」の呼び方

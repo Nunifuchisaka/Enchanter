@@ -4,9 +4,19 @@
 
 /* ---------- ticker ---------- */
 
+// PCのスリープ検知用: 前回の更新時刻と、その後にブラウザがタブを凍結したか(凍結はスリープではない)
+let lastTickAt = Date.now();
+let frozenSinceTick = false;
+document.addEventListener('freeze', () => { frozenSinceTick = true; });
+
 // 計測中の経過時間と、止め忘れ警告の表示を1秒ごとに更新する
 setInterval(() => {
   const now = Date.now();
+  const previousTick = lastTickAt;
+  const frozen = frozenSinceTick;
+  lastTickAt = now;
+  frozenSinceTick = false;
+  if (noteTickGap(previousTick, now, frozen)) renderAll();
   document.querySelectorAll('[data-warning-since]').forEach((element) => {
     element.hidden = now - Number(element.dataset.warningSince) < LONG_TIMER_WARNING_MS;
   });
@@ -18,6 +28,9 @@ setInterval(() => {
 
 // CLIなど他の場所での変更を定期的に取り込む
 setInterval(checkExternalChange, EXTERNAL_CHANGE_CHECK_MS);
+
+// デスクトップ通知(オンのときだけ)を1分ごとに確認する
+setInterval(() => checkNotifications(), MS_PER_MINUTE);
 
 /* ---------- init ---------- */
 
@@ -63,6 +76,7 @@ async function init() {
   renderAll();
   // データの読み込みに成功した後だけ確認する(読み込み前に足すと空データで上書きしてしまう)
   checkInbox();
+  checkNotifications();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') checkInbox();
   });

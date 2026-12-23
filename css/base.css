@@ -786,3 +786,6 @@ button.chip.tag-chip.active {
     animation-duration: var(--life, 1s) !important;
   }
 }
+
+/* スリープ検知の確認 */
+.sleep-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

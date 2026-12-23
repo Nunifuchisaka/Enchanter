@@ -1559,3 +1559,190 @@ test('the review card lists tasks finished in the range with estimate gaps and w
   assert.equal(run('ui.tab'), 'timeline');
   assert.equal(run('ui.timelineDate'), '2026-12-16');
 });
+
+test('calendar deletes keep mappings written meanwhile and calendar tasks run one at a time', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  try {
+    const mapFile = path.join(dir, 'google-sync-map.json');
+    fs.writeFileSync(mapFile, JSON.stringify({ a: 'ev-a', b: 'ev-b' }));
+    const fetch = async (url) => {
+      // 削除の通信中に、別の操作がaを新しい予定へ付け替え、cを足したとする
+      fs.writeFileSync(mapFile, JSON.stringify({ a: 'ev-a2', b: 'ev-b', c: 'ev-c' }));
+      return { ok: true, status: 204, url };
+    };
+    const { run } = loadServerModule(dir, { fetch, console: { error() {} }, setTimeout });
+    const result = await run("deleteCalendarEvents('token', ['a', 'b', '__proto__', 'constructor'])");
+    assert.equal(result.deleted, 2);
+    // 付け替えられたaとcは残し、消したbだけを外す
+    assert.deepEqual(JSON.parse(fs.readFileSync(mapFile, 'utf8')), { a: 'ev-a2', c: 'ev-c' });
+
+    const order = await run(`(async () => {
+      const order = [];
+      const slow = enqueueCalendarTask(() => new Promise((resolve) => setTimeout(() => { order.push('delete'); resolve(); }, 30)));
+      const fast = enqueueCalendarTask(async () => { order.push('sync'); });
+      const failing = enqueueCalendarTask(async () => { throw new Error('x'); });
+      const after = enqueueCalendarTask(async () => { order.push('after'); });
+      await Promise.all([slow, fast, failing.catch(() => {}), after]);
+      return order.join();
+    })()`);
+    assert.equal(order, 'delete,sync,after');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('items without an id get the same id on every import, so importing twice adds them once', () => {
+  const { run } = client();
+  run(`data.tasks = []; data.categories = [];
+    var file = { tasks: [{ title: 'IDなし', status: 'todo' }], categories: [{ name: 'X' }] };
+    applyMerge(planMerge(file));`);
+  assert.equal(run('data.tasks.length'), 1);
+  assert.match(run('data.tasks[0].id'), /^imp-[0-9a-f]{16}$/);
+  const second = JSON.parse(run('JSON.stringify(planMerge(file))'));
+  assert.equal(second.tasks.added.length, 0);
+  assert.equal(second.categories.added.length, 0);
+  run('applyMerge(planMerge(file));');
+  assert.equal(run('data.tasks.length'), 1);
+  // 中身が違えば別のid
+  assert.notEqual(run("stableImportId('tasks', {title:'a'})"), run("stableImportId('tasks', {title:'b'})"));
+});
+
+test('the server gives inbox items without an id a stable id before sanitizing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchanter-test-'));
+  try {
+    const { run } = loadServerModule(dir);
+    const first = JSON.parse(run("JSON.stringify(withStableIds({ tasks: [{ title: 'A' }, { id: 'keep', title: 'B' }], categories: [{ name: 'C' }], notes: 'x' }))"));
+    const again = JSON.parse(run("JSON.stringify(withStableIds({ tasks: [{ title: 'A' }], categories: [{ name: 'C' }] }))"));
+    assert.match(first.tasks[0].id, /^inbox-[0-9a-f]{16}$/);
+    assert.equal(first.tasks[0].id, again.tasks[0].id);
+    assert.equal(first.categories[0].id, again.categories[0].id);
+    assert.equal(first.tasks[1].id, 'keep');
+    assert.equal(first.notes, 'x');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an unreadable inbox file is reported once per page, not on every check', async () => {
+  const harness = client();
+  harness.context.fetch = async (url) => ({
+    status: 200, ok: true, headers: { get: () => null },
+    json: async () => (url === '/api/inbox' ? { files: [{ name: 'broken.json', error: 'invalid' }] } : {}),
+  });
+  await harness.run('checkInbox()');
+  assert.match(harness.run('ui.inboxNotice'), /broken\.json/);
+  harness.run("ui.inboxNotice = '';");
+  await harness.run('checkInbox()');
+  assert.equal(harness.run('ui.inboxNotice'), '');
+});
+
+test('deleted tasks go to a saved trash that can be restored after reloading, and old items expire', () => {
+  const { run, listeners } = client();
+  run(`data.tasks = [{id:'a', title:'<A>', status:'todo'}, {id:'b', title:'B', status:'todo'}];
+    data.entries = [{id:'e1', taskId:'a', start:1, end:2}, {id:'e2', taskId:'b', start:3, end:4}];
+    deleteTask('a');`);
+  assert.equal(run('data.trash.length'), 1);
+  assert.equal(run('data.trash[0].tasks[0].id'), 'a');
+  // 開き直したとき(このページでの削除履歴がない)も、管理タブのゴミ箱から戻せる
+  run('deletionHistory.length = 0;');
+  const card = run('manageTrashCard()');
+  assert.ok(card.includes('&lt;A&gt;') && card.includes('作業記録 1 件'));
+  const trashId = run('data.trash[0].id');
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'restore-trash', id: trashId } }) } });
+  assert.ok(run("Boolean(taskById('a')) && Boolean(entryById('e1'))"));
+  assert.equal(run('data.trash.length'), 0);
+  // 直前の削除の取り消しはこのページで消したものだけ
+  run("deleteTask('b');");
+  assert.equal(run('undoDeletion()'), true);
+  assert.ok(run("Boolean(taskById('b'))"));
+  assert.equal(run('undoDeletion()'), false);
+
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  const now = Date.now();
+  const trash = sanitizeData({ trash: [
+    { id: 'new', deletedAt: now - 1000, tasks: [{ id: 't', title: 'T', status: 'bogus' }], entries: [] },
+    { id: 'old', deletedAt: now - 31 * 86400000, tasks: [{ id: 'o', title: 'O' }], entries: [] },
+    { id: 'empty', deletedAt: now, tasks: [], entries: [] },
+    'junk',
+  ] }).trash;
+  assert.deepEqual(trash.map((item) => item.id), ['new']);
+  assert.equal(trash[0].tasks[0].status, 'todo');
+});
+
+test('a backup with images re-uploads the referenced images and renames the references', async () => {
+  const { run } = client();
+  const A = 'a'.repeat(32) + '.png';
+  const B = 'b'.repeat(32) + '.jpg';
+  run(`var uploads = 0;
+    fetch = async (url) => ({ blob: async () => ({ type: 'image/png', url }) });
+    uploadImageFile = async (blob) => { uploads++; if (blob.url.includes('FAIL')) throw new Error('x'); return 'c'.repeat(32) + '.png'; };
+    var parsed = {
+      tasks: [{ id: 't', images: [{ id: 'i1', file: '${A}' }, { id: 'i2', file: '${B}' }, { id: 'i3', url: 'https://example.com/x.png' }] }],
+      trash: [{ id: 'x', deletedAt: 1, tasks: [{ id: 'u', images: [{ id: 'i4', file: '${A}' }] }], entries: [] }],
+      imageFiles: { '${A}': 'data:image/png;base64,AAAA', '${B}': 'data:image/jpeg;base64,FAIL', 'unused.png': 'data:image/png;base64,AAAA' }
+    };`);
+  assert.deepEqual(JSON.parse(run('JSON.stringify(referencedImageFiles(parsed))')).sort(), [A, B].sort());
+  const result = JSON.parse(await run('restoreBackupImages(parsed).then((r) => JSON.stringify(r))'));
+  assert.deepEqual(result, { restored: 1, failed: 1 });
+  assert.equal(run('parsed.tasks[0].images[0].file'), 'c'.repeat(32) + '.png');
+  assert.equal(run('parsed.tasks[0].images[1].file'), B, '保存できなかった画像は元の名前のまま');
+  assert.equal(run('parsed.trash[0].tasks[0].images[0].file'), 'c'.repeat(32) + '.png');
+  assert.equal(run('uploads'), 2);
+  // imageFilesが無いバックアップは何もしない
+  assert.deepEqual(JSON.parse(await run('restoreBackupImages({ tasks: [] }).then((r) => JSON.stringify(r))')), { restored: 0, failed: 0 });
+});
+
+test('a long pause of the ticker while timing asks how to treat the gap', () => {
+  const { run } = client();
+  const from = Date.now() - 2 * 3600000;
+  const to = Date.now() - 60000;
+  run(`data.tasks.push({ id: 't1', title: 'A', status: 'in_progress' }, { id: 't2', title: 'B', status: 'in_progress' });
+    data.entries.push({ id: 'e1', taskId: 't1', start: ${from} - 3600000, end: null }, { id: 'e2', taskId: 't2', start: ${to} + 1000, end: null });`);
+  assert.equal(run(`noteTickGap(${from}, ${from} + 60000)`), false, '短い間隔は無視する');
+  assert.equal(run(`noteTickGap(${from}, ${to}, true)`), false, 'タブの凍結はスリープとみなさない');
+  assert.equal(run(`noteTickGap(${from}, ${to})`), true);
+  assert.equal(run('ui.sleepGap.from'), from);
+  // 止まった時刻で終える: 止まる前から計測していた記録だけを終える
+  assert.equal(run(`resolveSleepGap('stop')`), 1);
+  assert.equal(run(`entryById('e1').end`), from);
+  assert.equal(run(`entryById('e2').end`), null);
+  assert.equal(run('ui.sleepGap'), null);
+  // 止まっていた間を除いて続ける: 止まった時刻で終え、戻った時刻から計測し直す
+  run(`entryById('e1').end = null; noteTickGap(${from}, ${to});`);
+  assert.equal(run(`resolveSleepGap('split')`), 1);
+  assert.equal(run(`entryById('e1').end`), from);
+  assert.equal(run(`data.entries.filter((e) => e.taskId === 't1' && e.end === null).map((e) => e.start).join()`), String(to));
+  // そのまま続けるなら何も変えない
+  run(`noteTickGap(${from}, ${to});`);
+  assert.equal(run(`resolveSleepGap('keep')`), 0);
+  // 計測していなければ尋ねない
+  run(`data.entries.forEach((e) => { e.end = e.end || ${to}; }); ui.sleepGap = null;`);
+  assert.equal(run(`noteTickGap(${from}, ${to})`), false);
+});
+
+test('desktop notifications pick long timers, tasks due today and unfinished repeat tasks once', () => {
+  const { run } = client();
+  const at = (hour) => new Date(2026, 11, 23, hour, 0).getTime(); // 2026-12-23(水)
+  run(`data.tasks.push(
+      { id: 'a', title: '締め切り', status: 'todo', plannedEnd: '2026-12-23' },
+      { id: 'b', title: '完了済み', status: 'done', plannedEnd: '2026-12-23' },
+      { id: 'c', title: '日報', status: 'todo', repeat: 'daily', repeatDoneOn: null },
+      { id: 'd', title: '週報', status: 'todo', repeat: 'weekly', repeatDoneOn: null },
+      { id: 'e', title: '済み', status: 'todo', repeat: 'daily', repeatDoneOn: '2026-12-23' });
+    data.entries.push({ id: 'x', taskId: 'a', start: ${at(2)}, end: null });`);
+  const keys = (hour, sent = '{}') => JSON.parse(run(`JSON.stringify(pendingNotifications(${at(hour)}, ${sent}).map((n) => n.key + '|' + n.body))`));
+  assert.deepEqual(keys(8).map((k) => k.split('|')[0]), []);
+  const noon = keys(12);
+  assert.deepEqual(noon.map((k) => k.split('|')[0]), ['long:x', 'due:2026-12-23']);
+  assert.match(noon[1], /締め切り/);
+  assert.doesNotMatch(noon[1], /完了済み/);
+  const evening = keys(18, `{ 'long:x': '2026-12-23', 'due:2026-12-23': '2026-12-23' }`);
+  assert.deepEqual(evening.map((k) => k.split('|')[0]), ['repeat:2026-12-23']);
+  assert.match(evening[0], /日報/);
+  assert.doesNotMatch(evening[0], /週報|済み/, '週の途中の毎週タスクと済んだものは含めない');
+  assert.equal(run(`repeatPeriodEndsToday('weekly', '2026-12-27')`), true);
+  assert.equal(run(`repeatPeriodEndsToday('monthly', '2026-12-31')`), true);
+  assert.equal(run(`repeatPeriodEndsToday('monthly', '2026-12-30')`), false);
+  // 通知がオフ(またはブラウザが非対応)なら何も出さない
+  assert.equal(run('checkNotifications()'), 0);
+});

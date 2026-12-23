@@ -351,3 +351,55 @@ test('daily backups older than the keep period are pruned, keeping at least the 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('rm asks the running server to delete the calendar events of the removed entries', async () => {
+  const dir = tempDataDir({ ...SAMPLE, entries: [
+    { id: 'e1', taskId: 'aaa111', start: 1000, end: 2000 },
+    { id: 'e2', taskId: 'aaa111', start: 3000, end: 4000 },
+    { id: 'e3', taskId: 'aaa222', start: 5000, end: 6000 },
+  ] });
+  fs.writeFileSync(path.join(dir, 'google-token.json'), '{}');
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      requests.push({ url: req.url, csrf: req.headers['x-requested-with'], body: JSON.parse(body) });
+      res.writeHead(200).end('{}');
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const child = spawn(process.execPath, [path.join(root, 'cli.js'), 'rm', 'aaa111'], {
+      env: { ...process.env, DATA_DIR: dir, PORT: String(server.address().port) },
+    });
+    let out = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(code, 0);
+    assert.match(out, /removed aaa111/);
+    assert.ok(!out.includes('未削除'));
+    assert.deepEqual(requests, [{ url: '/api/calendar/delete-entries', csrf: 'enchanter', body: { entryIds: ['e1', 'e2'] } }]);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rm puts the task into the trash, and restore brings it back with its entries', () => {
+  const dir = tempDataDir({ ...SAMPLE, entries: [{ id: 'e1', taskId: 'aaa111', start: 1000, end: 2000 }] });
+  try {
+    assert.match(cli(dir, 'rm', 'aaa111').out, /trash で戻せます/);
+    const trash = cli(dir, 'trash').out;
+    assert.match(trash, /^1 \S+ .* 既存 作業記録1件$/);
+    assert.equal(readFile(dir).trash.length, 1);
+    assert.match(cli(dir, 'restore', '1').out, /^restored aaa111 /);
+    const data = readFile(dir);
+    assert.ok(data.tasks.some((task) => task.id === 'aaa111'));
+    assert.ok(data.entries.some((entry) => entry.id === 'e1'));
+    assert.deepEqual(data.trash, []);
+    assert.equal(cli(dir, 'restore', '1').code, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

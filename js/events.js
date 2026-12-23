@@ -318,6 +318,22 @@ document.addEventListener('click', (event) => {
     case 'undo-delete':
       undoDeletion();
       break;
+    case 'sleep-gap':
+      resolveSleepGap(element.dataset.mode);
+      break;
+    case 'notify-enable':
+      enableNotifications().then((enabled) => {
+        if (!enabled && notificationState() !== 'unsupported') alert('通知が許可されませんでした。ブラウザのサイト設定で通知を許可してください。');
+        renderAll();
+        checkNotifications();
+      });
+      return;
+    case 'notify-disable':
+      disableNotifications();
+      break;
+    case 'notify-test':
+      showNotification('Enchanterの通知', 'このように通知されます。', 'test');
+      return;
     case 'toggle-today': {
       const task = taskById(id);
       if (!task) return;
@@ -409,6 +425,9 @@ document.addEventListener('click', (event) => {
       clearEditing();
       ui.editingEntry = id;
       break;
+    case 'restore-trash':
+      restoreTrashItem(id);
+      break;
     case 'del-entry': {
       if (!confirm('この作業記録を削除します。よろしいですか?')) return;
       const entries = data.entries.filter((entry) => entry.id === id);
@@ -465,6 +484,9 @@ document.addEventListener('click', (event) => {
       return;
     case 'export-backup':
       downloadFile(`enchanter-backup-${todayStr()}.json`, JSON.stringify(data, null, 2), 'application/json');
+      return;
+    case 'export-backup-images':
+      exportBackupWithImages();
       return;
     case 'tl-shift':
       ui.timelineDate = addDays(ui.timelineDate, Number(element.dataset.days));

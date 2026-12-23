@@ -33,7 +33,7 @@ const HELP = `Enchanter CLI (サーバー不要。起動中の画面には数秒
 小項  sub <id> <タイトル> / subdone <id> <番号>
 画像  img <id>  (画像候補の一覧) / img <id> add <画像ファイル|フォルダ|URL>...
       img <id> pick|good|out|rm <番号> / img <id> name <番号> <名前> / img <id> note <番号> <メモ>
-削除  rm <id>  (作業記録も削除)
+削除  rm <id>  (作業記録も削除。ゴミ箱に30日残る) / trash (ゴミ箱の一覧) / restore <番号|id>
 集計  sum [--from 日付] [--to 日付]  (既定は今日)
 マスタ projects  (クライアント/プロジェクト/カテゴリの一覧)
       project add <名前> [--client クライアント] [--id 任意のID] [--color #RRGGBB] / client add <名前> / category add <名前>
@@ -103,7 +103,7 @@ function loadLogic(rawData) {
     syncEntryToGoogle = (entry) => { if (entry && entry.end !== null) __synced.push(entry); };`, context);
   const logic = vm.runInContext(`({
     get data() { return data; }, uid, PALETTE, taskById, projectById, clientById, categoryById, runningEntries,
-    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, setRepeatDone, isRepeatDoneNow, isStatusLocked, canChangeStatus, canRevertToTodo, resetLockedStatus, compareActiveTasks,
+    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, setRepeatDone, rememberDeletion, restoreTrashItem, isRepeatDoneNow, isStatusLocked, canChangeStatus, canRevertToTodo, resetLockedStatus, compareActiveTasks,
     taskImages, imageLabel, addTaskImages, toggleImageMark, togglePickImage, removeTaskImage,
     parseTags, parseLinks, parseLevel, parseEstimate, planLabel, isOverdue, isDueToday, todayStr, toDateStr,
     fromDateStr, addDays, entryDur, overlapMs, reportRangeMs, timeToTimestamp, googleEventTitle,
@@ -550,10 +550,34 @@ const COMMANDS = {
     const task = findTask(L, positional[0]);
     const entryCount = L.data.entries.filter((entry) => entry.taskId === task.id).length;
     L.data.tasks.splice(L.data.tasks.indexOf(task), 1);
+    const removedEntries = [];
     for (let i = L.data.entries.length - 1; i >= 0; i--) {
-      if (L.data.entries[i].taskId === task.id) L.data.entries.splice(i, 1);
+      if (L.data.entries[i].taskId === task.id) removedEntries.unshift(L.data.entries.splice(i, 1)[0]);
     }
-    return { changed: true, output: `removed ${task.id} ${task.title} (作業記録${entryCount}件)` };
+    // 画面での削除と同じくゴミ箱へ入れる(trash / restore で戻せる)
+    L.rememberDeletion([task], removedEntries);
+    return { changed: true, removedEntryIds: removedEntries.map((entry) => entry.id), output: `removed ${task.id} ${task.title} (作業記録${entryCount}件。node cli.js trash で戻せます)` };
+  },
+
+  // ゴミ箱の一覧(新しい順)。番号かidでrestoreする
+  trash(L) {
+    const items = L.data.trash || [];
+    if (!items.length) return { output: '(ゴミ箱は空です)' };
+    return { output: items.map((item, index) => {
+      const titles = item.tasks.length ? item.tasks.map((task) => task.title).join('、') : '(作業記録のみ)';
+      return `${index + 1} ${item.id} ${fmtDateTime(L, item.deletedAt)} ${titles} 作業記録${item.entries.length}件`;
+    }).join('\n') };
+  },
+
+  restore(L, { positional }) {
+    const items = L.data.trash || [];
+    const query = String(positional[0] || '');
+    const item = /^\d+$/.test(query) ? items[Number(query) - 1] : resolveId(items, query, 'ゴミ箱の項目');
+    if (!item) fail(`ゴミ箱の項目が見つかりません: ${query} (node cli.js trash で一覧)`);
+    const before = new Set(L.data.entries.map((entry) => entry.id));
+    L.restoreTrashItem(item.id);
+    const restoredEntries = L.data.entries.filter((entry) => !before.has(entry.id));
+    return { changed: true, output: `restored ${item.tasks.map((task) => taskLine(L, task)).join('\n') || `作業記録${restoredEntries.length}件`}` };
   },
 
   sum(L, { options }) {
@@ -635,27 +659,42 @@ function masterAddName(positional, noun) {
 /* ---------- Googleカレンダー同期(任意) ---------- */
 
 // 同期はGoogleの認証情報を持つサーバーが行う。サーバーが起動していなければ何もしない
-function syncEntriesViaServer(L, entries) {
-  if (!entries.length || !fs.existsSync(path.join(DATA_DIR, 'google-token.json'))) return Promise.resolve(null);
-  const post = (entry) => new Promise((resolve) => {
-    const task = L.taskById(entry.taskId);
-    const project = task ? L.projectById(task.projectId) : null;
-    const body = JSON.stringify({
-      entryId: entry.id,
-      title: L.googleEventTitle(task, project),
-      project: project ? project.name : null,
-      start: entry.start,
-      end: entry.end,
-    });
+// 起動中のサーバーへJSONをPOSTし、200ならtrue(サーバー未起動・失敗はfalse)
+function postToServer(urlPath, payload) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify(payload);
     const req = http.request({
-      host: '127.0.0.1', port: PORT, path: '/api/calendar/sync-entry', method: 'POST', timeout: 3000,
+      host: '127.0.0.1', port: PORT, path: urlPath, method: 'POST', timeout: 3000,
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'enchanter', 'Content-Length': Buffer.byteLength(body) },
     }, (res) => { res.resume(); resolve(res.statusCode === 200); });
     req.on('error', () => resolve(false));
     req.on('timeout', () => { req.destroy(); resolve(false); });
     req.end(body);
   });
+}
+
+const isGoogleConnected = () => fs.existsSync(path.join(DATA_DIR, 'google-token.json'));
+
+function syncEntriesViaServer(L, entries) {
+  if (!entries.length || !isGoogleConnected()) return Promise.resolve(null);
+  const post = (entry) => {
+    const task = L.taskById(entry.taskId);
+    const project = task ? L.projectById(task.projectId) : null;
+    return postToServer('/api/calendar/sync-entry', {
+      entryId: entry.id,
+      title: L.googleEventTitle(task, project),
+      project: project ? project.name : null,
+      start: entry.start,
+      end: entry.end,
+    });
+  };
   return Promise.all(entries.map(post)).then((results) => results.every(Boolean));
+}
+
+// 削除した作業記録に対応するカレンダーの予定を、起動中のサーバー経由で消す(画面での削除と同じ)
+function deleteEntriesViaServer(entryIds) {
+  if (!entryIds || !entryIds.length || !isGoogleConnected()) return Promise.resolve(null);
+  return postToServer('/api/calendar/delete-entries', { entryIds });
 }
 
 /* ---------- 実行 ---------- */
@@ -676,6 +715,8 @@ async function main(argv) {
   const output = [result.output];
   const syncResult = result.changed ? await syncEntriesViaServer(logic, [...synced, ...(result.synced || [])]) : null;
   if (syncResult === false) output.push('(Googleカレンダー未同期: サーバー未起動または同期失敗)');
+  const deleteResult = result.changed ? await deleteEntriesViaServer(result.removedEntryIds) : null;
+  if (deleteResult === false) output.push('(Googleカレンダーの予定は未削除: サーバー未起動または削除失敗。画面からは消せないので、必要ならカレンダーで直接消してください)');
   return output.join('\n');
 }
 

@@ -4,18 +4,29 @@
 
 /* ---------- mutations ---------- */
 
-// 削除を取り消せるよう、削除前のタスクと作業記録を退避する
+// 削除したタスクと作業記録をゴミ箱(data.trash)へ移す。ゴミ箱はデータと一緒に保存されるので、
+// 開き直しても管理タブから戻せる(30日・50件を超えた分は保存時にサーバーが捨てる)。
+// このページで削除したものはdeletionHistoryにidを積み、「直前の削除を取り消す」で戻せるようにする
 function rememberDeletion(tasks, entries) {
-  deletionHistory.push(structuredClone({ tasks, entries }));
-  if (deletionHistory.length > 20) deletionHistory.shift();
+  if (!tasks.length && !entries.length) return null;
+  if (!Array.isArray(data.trash)) data.trash = [];
+  const item = structuredClone({ id: uid(), deletedAt: Date.now(), tasks, entries });
+  data.trash.unshift(item);
+  if (data.trash.length > TRASH_MAX_ITEMS) data.trash.length = TRASH_MAX_ITEMS;
+  deletionHistory.push(item.id);
+  if (deletionHistory.length > TRASH_MAX_ITEMS) deletionHistory.shift();
+  return item;
 }
 
-// 既に存在する項目は重複させない。作業記録のタスクが無ければ戻さない。
+// ゴミ箱の1件を元に戻す。既に存在する項目は重複させない。作業記録のタスクが無ければ戻さない。
 // 同じタスクが今も計測中なら、戻す計測中の記録は現在時刻で止める。
-// 削除時にGoogleカレンダーの予定も消しているので、戻した記録は再同期する
-function undoDeletion() {
-  const removed = deletionHistory.pop();
-  if (!removed) return;
+// 削除時にGoogleカレンダーの予定も消しているので、戻した記録は再同期する。戻したらtrue
+function restoreTrashItem(trashId) {
+  const index = (data.trash || []).findIndex((item) => item.id === trashId);
+  if (index < 0) return false;
+  const [removed] = data.trash.splice(index, 1);
+  const deletionIndex = deletionHistory.indexOf(trashId);
+  if (deletionIndex >= 0) deletionHistory.splice(deletionIndex, 1);
   data.tasks.push(...removed.tasks.filter((task) => !taskById(task.id)));
   const restored = [];
   for (const entry of removed.entries) {
@@ -26,6 +37,16 @@ function undoDeletion() {
   }
   save();
   restored.forEach(syncEntryToGoogle);
+  return true;
+}
+
+// このページで最後に削除したものを戻す(ゴミ箱から既に戻した・消えたものは飛ばす)
+function undoDeletion() {
+  while (deletionHistory.length) {
+    if (restoreTrashItem(deletionHistory[deletionHistory.length - 1])) return true;
+    deletionHistory.pop();
+  }
+  return false;
 }
 
 // 複数タスクの並行計測に対応(同じタスクの二重計測のみ防ぐ)。startは計測し忘れ用に過去の時刻を渡せる
@@ -72,6 +93,40 @@ function stopTimer(entryId) {
     return entry;
   }
   return null;
+}
+
+// 時刻fromより前から計測中の作業記録
+function entriesRunningSince(from) {
+  return runningEntries().filter((entry) => entry.start < from);
+}
+
+// 経過時間の更新の間隔(previous→now)がSLEEP_GAP_MS以上空き、その間も計測していたなら、止まっていた期間を
+// ui.sleepGapに記録してtrueを返す。frozenはブラウザがタブを凍結していた(PCは動いていた)ときtrue。
+// 尋ねている間にもう一度止まったら、期間の終わりだけ延ばす
+function noteTickGap(previous, now, frozen = false) {
+  if (frozen || now - previous < SLEEP_GAP_MS) return false;
+  if (!entriesRunningSince(previous).length) return false;
+  ui.sleepGap = ui.sleepGap ? { from: ui.sleepGap.from, to: now } : { from: previous, to: now };
+  return true;
+}
+
+// 止まっていた期間の計測の扱いを決める。'stop'は止まった時刻で終える、'split'は止まっていた間だけ除いて続ける、
+// それ以外はそのまま続ける。変更した作業記録の件数を返す。renderAll()は呼び出し側の責務
+function resolveSleepGap(mode) {
+  const gap = ui.sleepGap;
+  ui.sleepGap = null;
+  if (!gap || (mode !== 'stop' && mode !== 'split')) return 0;
+  const affected = entriesRunningSince(gap.from);
+  if (!affected.length) return 0;
+  affected.forEach((entry) => { entry.end = gap.from; });
+  if (mode === 'split') {
+    affected.forEach((entry) => {
+      data.entries.push({ id: uid(), taskId: entry.taskId, start: Math.min(gap.to, Date.now()), end: null });
+    });
+  }
+  save();
+  affected.forEach(syncEntryToGoogle);
+  return affected.length;
 }
 
 // 停止した作業記録の一覧を返す

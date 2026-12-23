@@ -130,12 +130,34 @@ function manageBackupCard() {
     <div class="card">
       <h2>💾 バックアップ</h2>
       <p class="backup-note">全データ(クライアント・プロジェクト・カテゴリ・タスク・作業記録)をJSONで書き出し/読み込みできます。「インポート(全置き換え)」は現在のデータを全て置き換えます。「追加インポート」は今のデータを残したまま、ファイル内のまだ無い項目(idで判定)だけを追加します。</p>
-      <p class="backup-note">自動バックアップ：各日の最初の保存前データをサーバーのデータフォルダー内の backups/enchanter-日付.json に保持します。復元はそのファイルをインポートしてください。自動削除はしません。</p>
+      <p class="backup-note">「画像も含めてエクスポート」は、画像候補の画像そのものもファイルに入れます(別のPCへ移すとき用。画像の分だけ大きくなります)。このファイルをインポートすると画像も復元します。</p>
+      <p class="backup-note">自動バックアップ：各日の最初の保存前データをサーバーのデータフォルダー内の backups/enchanter-日付.json に保持します。復元はそのファイルをインポートしてください。90日を過ぎたものは自動で削除します(新しい7件は残します。日数は環境変数 BACKUP_KEEP_DAYS で変更、0で無期限)。</p>
       <div class="backup-actions">
         <button class="btn" data-action="export-backup">⬇ エクスポート</button>
+        <button class="btn" data-action="export-backup-images">⬇ 画像も含めてエクスポート</button>
         <label class="btn file-btn" role="button" tabindex="0">⬆ インポート(全置き換え)<input type="file" accept=".json,application/json" data-action-change="import-backup" hidden></label>
         <label class="btn file-btn" role="button" tabindex="0">➕ 追加インポート<input type="file" accept=".json,application/json" data-action-change="merge-import" hidden></label>
       </div>
+    </div>`;
+}
+
+function manageNotifyCard() {
+  const state = notificationState();
+  const status = {
+    unsupported: 'このブラウザは通知に対応していません。',
+    denied: 'ブラウザの設定で通知がブロックされています。アドレスバーのサイト情報から通知を許可すると、オンにできます。',
+    on: '通知はオンです(このブラウザだけの設定です)。',
+    off: '通知はオフです。',
+  }[state];
+  const buttons = state === 'on'
+    ? '<button class="btn" data-action="notify-test">テスト通知</button><button class="btn" data-action="notify-disable">オフにする</button>'
+    : state === 'off' ? '<button class="btn btn-primary" data-action="notify-enable">通知をオンにする</button>' : '';
+  return `
+    <div class="card">
+      <h2>🔔 デスクトップ通知</h2>
+      <p class="backup-note">画面を開いている間、計測が${LONG_TIMER_WARNING_MS / MS_PER_HOUR}時間を超えたとき(止め忘れ)、${NOTIFY_DUE_HOUR}時を過ぎて今日締め切りのタスクがあるとき、${NOTIFY_REPEAT_HOUR}時を過ぎて今回分(今日・今週・今月)が今日までの恒常タスクが済んでいないときに、デスクトップに通知します(それぞれ1日1回)。</p>
+      <p class="backup-note">${status}</p>
+      ${buttons ? `<div class="backup-actions">${buttons}</div>` : ''}
     </div>`;
 }
 
@@ -149,6 +171,30 @@ function manageShortcutCard() {
         <li><kbd>Esc</kbd> 編集をキャンセル</li>
       </ul>
     </div>`;
+}
+
+// ゴミ箱。削除したタスク・作業記録を新しい順に並べ、1件ずつ戻せる
+function manageTrashCard() {
+  const items = data.trash || [];
+  const rows = items.map((item) => {
+    const when = `${fmtShortDate(toDateStr(new Date(item.deletedAt)))} ${fmtTime(item.deletedAt)}`;
+    const entryTask = (entry) => taskById(entry.taskId) || item.tasks.find((task) => task.id === entry.taskId);
+    const label = item.tasks.length
+      ? item.tasks.map((task) => task.title).join('、')
+      : `作業記録(${[...new Set(item.entries.map((entry) => (entryTask(entry) || {}).title || '削除済みタスク'))].join('、')})`;
+    const detail = item.entries.length ? `作業記録 ${item.entries.length} 件` : '';
+    return `<li class="trash-item">
+        <span class="trash-when">${esc(when)}</span>
+        <span class="trash-label">${esc(label)}${detail ? ` <small>${esc(detail)}</small>` : ''}</span>
+        <button class="btn" data-action="restore-trash" data-id="${esc(item.id)}">戻す</button>
+      </li>`;
+  }).join('');
+  return `
+      <div class="card">
+        <h2>🗑 ゴミ箱</h2>
+        <p class="task-meta">削除したタスク・作業記録は${TRASH_KEEP_DAYS}日間(最大${TRASH_MAX_ITEMS}件)ここに残り、ページを開き直しても戻せます。</p>
+        <ul class="manage-list trash-list">${rows || '<li class="empty">ゴミ箱は空です</li>'}</ul>
+      </div>`;
 }
 
 function renderManage() {
@@ -188,6 +234,8 @@ function renderManage() {
       </div>
       ${manageGoogleCard()}
       ${manageBackupCard()}
+      ${manageTrashCard()}
+      ${manageNotifyCard()}
       ${manageShortcutCard()}
     </div>`;
 }

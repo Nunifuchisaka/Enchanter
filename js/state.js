@@ -33,6 +33,8 @@ const ui = {
   editingCategory: null,
   googleStatus: { configured: false, connected: false, expired: false },
   inboxNotice: '',
+  // PCのスリープなどで計測中に画面の更新が止まっていた期間 { from, to }(js/mutations.jsのnoteTickGap)
+  sleepGap: null,
   // Googleカレンダーへの同期に失敗した作業記録 [{ entryId, error, at }](ページを開いている間のみ。成功・再試行で消える)
   googleSyncFailures: [],
   // 画像候補の比較ボード(js/image-compare.js)。開いているタスクのid・拡大表示中の候補のid
@@ -96,6 +98,7 @@ function normalizeData(raw) {
     entries: raw.entries || [],
     filters: raw.filters || [],
     todoLayout: raw.todoLayout || null,
+    trash: Array.isArray(raw.trash) ? raw.trash : [],
   };
 }
 
@@ -200,6 +203,7 @@ function checkExternalChange() {
 
 // 秘書(Claude)が imports/ に置いたファイルを取り込む。開いたとき・タブに戻ったときに確認する
 let inboxChecking = false;
+const inboxBrokenNotified = new Set(); // 通知済みの読めない受信箱ファイル
 async function checkInbox() {
   if (inboxChecking) return;
   inboxChecking = true;
@@ -238,7 +242,10 @@ async function checkInbox() {
     }
     const parts = [];
     if (addedTasks || addedOther) parts.push(`📬 秘書から タスク ${addedTasks} 件${addedOther ? `(ほか ${addedOther} 件)` : ''} を追加しました`);
-    if (broken.length) parts.push(`読めないファイルがありました: ${broken.join(', ')}`);
+    // 読めないファイルは移さずに残すので、同じファイルの通知はページを開いている間1回だけにする
+    const newlyBroken = broken.filter((name) => !inboxBrokenNotified.has(name));
+    newlyBroken.forEach((name) => inboxBrokenNotified.add(name));
+    if (newlyBroken.length) parts.push(`読めないファイルがありました(imports/ で直すか消してください): ${newlyBroken.join(', ')}`);
     if (parts.length) {
       ui.inboxNotice = parts.join('。');
       renderAll();
