@@ -153,6 +153,9 @@ function sanitizeTask(task) {
       ? (Number.isFinite(task.completedAt) ? task.completedAt : Date.now())
       : null,
     repeat: REPEAT_VALUES.has(task.repeat) ? task.repeat : null,
+    // 恒常的なタスクの今回分を済みにした日。繰り返しでなければ持たない
+    repeatDoneOn: REPEAT_VALUES.has(task.repeat) && typeof task.repeatDoneOn === 'string' && DATE_RE.test(task.repeatDoneOn)
+      ? task.repeatDoneOn : null,
     // value属性に埋め込まれるため正の整数のみ許可
     estimateMinutes: Number.isFinite(task.estimateMinutes) && task.estimateMinutes > 0
       ? Math.round(task.estimateMinutes)

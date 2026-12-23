@@ -25,6 +25,11 @@ function cli(dir, ...args) {
   return { code: result.status, out: result.stdout.trim(), err: result.stderr.trim() };
 }
 
+const localToday = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
 const readFile = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8'));
 
 const SAMPLE = {
@@ -76,10 +81,13 @@ test('recurring tasks keep their status: status/done fail, start and log do not 
     assert.equal(cli(dir, 'status', 'aaa111', 'wip').code, 0);
     // 恒常的なタスクにすると、未完了の状態は未着手に戻る
     assert.match(cli(dir, 'edit', 'aaa111', '-r', 'weekly').out, /^aaa111 todo /);
+    // doneは状態を変えず、今週の分を済みにする。--undoで取り消せる
+    assert.match(cli(dir, 'done', 'aaa111').out, /^aaa111 todo .*🔁weekly✓/);
+    assert.equal(readFile(dir).tasks.find((task) => task.id === 'aaa111').repeatDoneOn, localToday());
+    assert.match(cli(dir, 'done', 'aaa111', '--undo').out, /^aaa111 todo .*🔁weekly( |$)/);
+    assert.equal(readFile(dir).tasks.find((task) => task.id === 'aaa111').repeatDoneOn, null);
+    assert.equal(cli(dir, 'done', 'aaa222', '--undo').code, 1);
     const before = fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8');
-    const done = cli(dir, 'done', 'aaa111');
-    assert.equal(done.code, 1);
-    assert.match(done.err, /恒常的なタスク\(繰り返し\)は状態を変えられません/);
     // すでに未着手なら、恒常的なタスクでも要求どおりなので正常終了する
     assert.equal(cli(dir, 'status', 'aaa111', 'todo').code, 0);
     assert.equal(cli(dir, 'status', 'aaa111', 'review').code, 1);
@@ -112,7 +120,9 @@ test('finished recurring tasks: done again is a no-op, and they can only go back
     const task = readFile(dir).tasks.find((item) => item.id === 'aaa111');
     assert.equal(task.status, 'todo');
     assert.equal(task.completedAt, null);
-    assert.equal(cli(dir, 'done', 'aaa111').code, 1);
+    // 未着手へ戻したあとは、doneは状態を変えず今回分の済みになる
+    assert.match(cli(dir, 'done', 'aaa111').out, /^aaa111 todo .*🔁weekly✓/);
+    assert.equal(readFile(dir).tasks.find((item) => item.id === 'aaa111').status, 'todo');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

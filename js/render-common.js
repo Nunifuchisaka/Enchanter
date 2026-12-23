@@ -175,7 +175,8 @@ function planChip(task) {
 
 function repeatChip(task) {
   if (!task.repeat) return '';
-  return `<span class="chip">🔁 ${REPEAT_LABELS[task.repeat] || esc(task.repeat)}</span>`;
+  const doneLabel = isRepeatDoneNow(task) ? `・${REPEAT_PERIOD_LABELS[task.repeat]}は済み` : '';
+  return `<span class="chip${doneLabel ? ' repeat-done-chip' : ''}">🔁 ${REPEAT_LABELS[task.repeat] || esc(task.repeat)}${doneLabel}</span>`;
 }
 
 function tagChips(task) {

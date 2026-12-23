@@ -318,6 +318,11 @@ document.addEventListener('click', (event) => {
       renderAll();
       document.querySelector('[data-action-submit="save-task"] input[name="title"]')?.focus();
       return;
+    case 'toggle-repeat-done': {
+      const task = taskById(id);
+      if (task && setRepeatDone(task, !isRepeatDoneNow(task))) save();
+      break;
+    }
     case 'cycle-status': {
       const task = taskById(id);
       if (!task) return;

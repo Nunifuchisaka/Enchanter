@@ -62,7 +62,7 @@ test('recurring tasks cannot change status from the todo row, kanban or a timer 
   ];`);
   const html = run('renderTodo()');
   assert.ok(!html.includes('data-action="cycle-status" data-id="r1"'));
-  assert.ok(html.includes('status-locked'));
+  assert.ok(html.includes('data-action="toggle-repeat-done" data-id="r1"'));
   assert.ok(html.includes('data-action="cycle-status" data-id="n1"'));
   listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'r1' } }) } });
   assert.equal(run("taskById('r1').status"), 'todo');
@@ -892,4 +892,48 @@ test('google status reports expired only while the marker exists and no token is
     child.kill();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/* ---------- 改善案(恒常的なタスクの今回分・タブ名・絞り込み欄・集計グラフ・振り返り・行のメニュー) ---------- */
+
+test('recurring tasks: the current period can be checked off, sinks to the bottom and resets next period', () => {
+  const { run, listeners } = client();
+  // 2026-12-23は水曜日。今週は12/21(月)から
+  assert.equal(run("repeatPeriodStart('weekly', '2026-12-23')"), '2026-12-21');
+  assert.equal(run("repeatPeriodStart('monthly', '2026-12-23')"), '2026-12-01');
+  assert.equal(run("repeatPeriodStart('daily', '2026-12-23')"), '2026-12-23');
+  assert.equal(run("isRepeatDoneNow({repeat:'weekly', repeatDoneOn:'2026-12-21'}, '2026-12-27')"), true);
+  assert.equal(run("isRepeatDoneNow({repeat:'weekly', repeatDoneOn:'2026-12-27'}, '2026-12-28')"), false);
+  assert.equal(run("isRepeatDoneNow({repeat:'daily', repeatDoneOn:'2026-12-22'}, '2026-12-23')"), false);
+  assert.equal(run("isRepeatDoneNow({repeat:null, repeatDoneOn:'2026-12-23'}, '2026-12-23')"), false);
+
+  run(`data.tasks = [
+    {id:'r1', title:'Daily A', status:'todo', repeat:'daily', createdAt:1},
+    {id:'r2', title:'Daily B', status:'todo', repeat:'daily', createdAt:2}
+  ];
+  data.entries = [{id:'e1', taskId:'r1', start:Date.now() - 60000, end:null}];`);
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'toggle-repeat-done', id: 'r1' } }) } });
+  assert.equal(run("taskById('r1').repeatDoneOn"), run('todayStr()'));
+  assert.equal(run("taskById('r1').status"), 'todo');
+  assert.notEqual(run("data.entries[0].end"), null, '済みにすると計測も止まる');
+  const html = run('renderTodo()');
+  const recurring = html.slice(html.indexOf('task-group-recurring'));
+  assert.ok(recurring.indexOf('Daily B') < recurring.indexOf('Daily A'), '済んだものは下に回る');
+  assert.ok(html.includes('今日は済み'));
+  assert.ok(html.includes('status-repeat-done'));
+  assert.ok(html.includes('aria-pressed="true"'));
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'toggle-repeat-done', id: 'r1' } }) } });
+  assert.equal(run("taskById('r1').repeatDoneOn"), null);
+  // 繰り返しでないタスクには付かない
+  assert.equal(run("setRepeatDone({id:'x', status:'todo'}, true)"), false);
+});
+
+test('sanitizeData keeps repeatDoneOn only as a date on recurring tasks', () => {
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  const tasks = sanitizeData({ tasks: [
+    { id: 'a', repeat: 'weekly', repeatDoneOn: '2026-12-21' },
+    { id: 'b', repeat: 'weekly', repeatDoneOn: '"><img>' },
+    { id: 'c', repeat: null, repeatDoneOn: '2026-12-21' },
+  ] }).tasks;
+  assert.deepEqual(tasks.map((task) => task.repeatDoneOn), ['2026-12-21', null, null]);
 });

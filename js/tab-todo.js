@@ -109,8 +109,13 @@ function statusToggle(task, statusClass) {
         title="恒常的なタスクは、完了から未着手へ戻すことだけできます"></button>`;
   }
   if (isStatusLocked(task)) {
-    return `<button type="button" class="status-toggle status-locked" disabled
-        aria-label="ステータス: 恒常的なタスク(変更できません)" title="恒常的なタスクは状態を変えられません"></button>`;
+    // 恒常的なタスクは状態の代わりに「今回分(今日・今週・今月)が済んだか」を切り替える
+    const period = REPEAT_PERIOD_LABELS[task.repeat] || '今回';
+    const done = isRepeatDoneNow(task);
+    return `<button type="button" class="status-toggle status-repeat${done ? ' status-repeat-done' : ''}"
+        data-action="toggle-repeat-done" data-id="${esc(task.id)}" aria-pressed="${done}"
+        aria-label="${esc(task.title)}の${period}の分を${done ? '未済に戻す' : '済みにする'}"
+        title="${done ? `${period}の分は済み(クリックで取り消す)` : `${period}の分が済んだらクリック`}"></button>`;
   }
   return `<button type="button" class="status-toggle${statusClass ? ' status-' + statusClass : ''}"
         data-action="cycle-status" data-id="${esc(task.id)}"
@@ -128,7 +133,7 @@ function todoTaskRow(task, now, lastEnded) {
   const statusClass = statusRowClass(task);
   const isToday = task.todayDate === todayStr();
   return `
-    <li class="task-item ${statusClass}${isDueToday(task) ? ' due-today' : ''}" data-image-drop data-id="${esc(task.id)}">
+    <li class="task-item ${statusClass}${isDueToday(task) ? ' due-today' : ''}${isRepeatDoneNow(task) ? ' repeat-done' : ''}" data-image-drop data-id="${esc(task.id)}">
       ${statusToggle(task, statusClass)}
       <div class="task-main">
         <button type="button" class="task-title" data-action="edit-task" data-id="${esc(task.id)}" title="タスク名を変更" aria-label="${esc(task.title)}のタスク名を変更">${esc(task.title)}</button>
@@ -297,7 +302,9 @@ function renderTodo() {
     key: 'recurring',
     title: '恒常的なタスク',
     description: '繰り返し取り組むタスク',
-    tasks: remainingTasks.filter((task) => task.repeat),
+    // 今回分が済んだものは次の周期まで下に回す(sortは安定なので、それ以外の並びは保つ)
+    tasks: remainingTasks.filter((task) => task.repeat)
+      .sort((a, b) => Number(isRepeatDoneNow(a)) - Number(isRepeatDoneNow(b))),
   };
 
   const groups = { today: todayGroup, limited: limitedGroup, upcoming: upcomingGroup, recurring: recurringGroup };
