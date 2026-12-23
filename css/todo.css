@@ -202,8 +202,9 @@
   flex-wrap: wrap;
 }
 
+/* 操作が少なくなったので、列に余裕があればタスク名と同じ行に並べる(狭ければ折り返す) */
 .todo-columns .task-main {
-  flex-basis: calc(100% - 46px);
+  flex: 1 1 240px;
 }
 
 .todo-columns .task-actions {
@@ -468,20 +469,36 @@
   content: '✓';
 }
 
-.status-toggle.status-locked {
+.status-toggle.status-repeat {
   border-style: dashed;
   color: var(--text-faint);
-  cursor: default;
 }
 
-.status-toggle.status-locked:hover {
-  border-color: var(--border);
-  background: var(--surface);
-}
-
-.status-toggle.status-locked::after {
+.status-toggle.status-repeat::after {
   content: '🔁';
   font-size: 12px;
+}
+
+.status-toggle.status-repeat-done {
+  border-style: solid;
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.status-toggle.status-repeat-done::after {
+  content: '✓';
+  font-size: 13px;
+}
+
+/* 今回分が済んだ恒常的なタスクは、次の周期まで控えめに表示する */
+.task-item.repeat-done .task-title,
+.task-item.repeat-done .task-meta {
+  opacity: 0.6;
+}
+
+.repeat-done-chip {
+  color: var(--ok);
 }
 
 .task-main {
@@ -892,6 +909,85 @@ details.done-section > summary {
 .estimate .over-note {
   color: var(--danger);
   font-weight: 600;
+}
+
+/* ---------- タスク行の操作(計測・今日やる・⋯メニュー) ---------- */
+
+.today-toggle {
+  font-size: 17px;
+  color: var(--text-faint);
+}
+
+.today-toggle.is-on {
+  color: var(--warning);
+}
+
+.row-menu {
+  position: relative;
+}
+
+.row-menu-toggle {
+  list-style: none;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.row-menu-toggle::-webkit-details-marker {
+  display: none;
+}
+
+.row-menu[open] > .row-menu-toggle {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.row-menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
+}
+
+.row-menu-item,
+.row-menu-list .timer-btn.resume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.row-menu-item:hover,
+.row-menu-item:focus-visible,
+.row-menu-list .timer-btn.resume:hover {
+  background: var(--accent-soft);
+}
+
+.row-menu-item.danger {
+  color: var(--danger);
+}
+
+.row-menu-item.task-delete.delete-armed .task-delete-text {
+  display: none;
 }
 
 /* ---------- チェックリストの進み具合 ---------- */

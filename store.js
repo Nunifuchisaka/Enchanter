@@ -185,6 +185,9 @@ function sanitizeTask(task) {
       ? (Number.isFinite(task.completedAt) ? task.completedAt : Date.now())
       : null,
     repeat: REPEAT_VALUES.has(task.repeat) ? task.repeat : null,
+    // 恒常的なタスクの今回分を済みにした日。繰り返しでなければ持たない
+    repeatDoneOn: REPEAT_VALUES.has(task.repeat) && typeof task.repeatDoneOn === 'string' && DATE_RE.test(task.repeatDoneOn)
+      ? task.repeatDoneOn : null,
     // value属性に埋め込まれるため正の整数のみ許可
     estimateMinutes: Number.isFinite(task.estimateMinutes) && task.estimateMinutes > 0
       ? Math.round(task.estimateMinutes)
@@ -284,7 +287,19 @@ function revisionOf(text) {
   return text === null ? 'empty' : crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
 }
 
-function createStore(dataDir) {
+// 日次バックアップの保持日数(環境変数BACKUP_KEEP_DAYS、0で無期限)。新しいものから最低この件数は日数にかかわらず残す
+const DEFAULT_BACKUP_KEEP_DAYS = 90;
+const MIN_BACKUPS_KEPT = 7;
+const BACKUP_FILE_RE = /^enchanter-(\d{4}-\d{2}-\d{2})\.json$/;
+
+function backupKeepDaysFromEnv() {
+  const value = process.env.BACKUP_KEEP_DAYS;
+  if (value === undefined || value.trim() === '') return DEFAULT_BACKUP_KEEP_DAYS;
+  const days = Number(value);
+  return Number.isInteger(days) && days >= 0 ? days : DEFAULT_BACKUP_KEEP_DAYS;
+}
+
+function createStore(dataDir, { backupKeepDays = backupKeepDaysFromEnv() } = {}) {
   const dataFile = path.join(dataDir, 'enchanter-data.json');
   fs.mkdirSync(dataDir, { recursive: true });
 
@@ -326,6 +341,29 @@ function createStore(dataDir) {
     const previous = fs.readFileSync(dataFile, 'utf8');
     JSON.parse(previous); // 壊れたデータをバックアップとして残さないため、読めることを確認する
     writeTextAtomic(backupFile, previous);
+    pruneOldBackups(backupDir, now);
+  }
+
+  // 保持日数を過ぎた日次バックアップを消す(新しい方からMIN_BACKUPS_KEPT件は残す)。消せなくても保存は続ける
+  function pruneOldBackups(backupDir, now = new Date()) {
+    if (!backupKeepDays) return [];
+    const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - backupKeepDays);
+    const pad = (n) => String(n).padStart(2, '0');
+    const cutoffDay = `${cutoff.getFullYear()}-${pad(cutoff.getMonth() + 1)}-${pad(cutoff.getDate())}`;
+    const removed = [];
+    try {
+      const backups = fs.readdirSync(backupDir)
+        .map((file) => ({ file, day: (BACKUP_FILE_RE.exec(file) || [])[1] }))
+        .filter((item) => item.day)
+        .sort((a, b) => b.day.localeCompare(a.day));
+      backups.slice(MIN_BACKUPS_KEPT).filter((item) => item.day < cutoffDay).forEach((item) => {
+        fs.unlinkSync(path.join(backupDir, item.file));
+        removed.push(item.file);
+      });
+    } catch (error) {
+      console.error('古いバックアップの削除に失敗しました', error);
+    }
+    return removed;
   }
 
   // 検証してから書き込み、新しいリビジョンを返す
@@ -390,7 +428,7 @@ function createStore(dataDir) {
   }
 
   return {
-    dataDir, dataFile, readData, readDataWithRevision, currentRevision, writeData,
+    dataDir, dataFile, readData, readDataWithRevision, currentRevision, writeData, pruneOldBackups,
     imagesDir, saveImage, imagePath, removeUnusedImages,
   };
 }

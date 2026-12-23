@@ -273,6 +273,19 @@ function canChangeStatus(task, status) {
   return !isStatusLocked(task) || (canRevertToTodo(task) && status === 'todo');
 }
 
+// 恒常的なタスクの「今回分」の期間の開始日(毎日=今日、毎週=今週の月曜、毎月=今月1日)
+function repeatPeriodStart(repeat, today = todayStr()) {
+  if (repeat === 'weekly') return toDateStr(startOfWeek(fromDateStr(today)));
+  if (repeat === 'monthly') return `${today.slice(0, 8)}01`;
+  return today;
+}
+
+// 恒常的なタスクの今回分(今日・今週・今月)が済んでいるか。済みの印(repeatDoneOn)は周期が変わると自然に外れる
+function isRepeatDoneNow(task, today = todayStr()) {
+  return Boolean(task.repeat && task.repeatDoneOn &&
+    task.repeatDoneOn >= repeatPeriodStart(task.repeat, today) && task.repeatDoneOn <= today);
+}
+
 // Todoの分類エリアの配置を整える。列数は保存された配置の列数(1〜TODO_MAX_COLUMNS、それ以外は2列)。
 // 未知・重複のキーは捨て、欠けたキーは既定の列(1列なら唯一の列)の末尾に足す
 function normalizeTodoLayout(layout) {

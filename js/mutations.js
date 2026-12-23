@@ -84,6 +84,18 @@ function stopAllTimers() {
   return stopped;
 }
 
+// 恒常的なタスクの今回分(今日・今週・今月)の済みを切り替える。済みにしたら計測中のタイマーも止める。
+// 変更があればtrueを返す。save()/renderAll()は呼び出し側の責務
+function setRepeatDone(task, done) {
+  if (!task.repeat || isRepeatDoneNow(task) === done) return false;
+  task.repeatDoneOn = done ? todayStr() : null;
+  if (done) {
+    const running = runningEntryForTask(task.id);
+    if (running) stopTimer(running.id);
+  }
+  return true;
+}
+
 // ステータスを直接設定し、付随する副作用(完了時刻・計測停止)を適用する。恒常的なタスクは完了→未着手以外は変えない。
 // 変更があればtrueを返す。save()/renderAll()は呼び出し側の責務
 function setTaskStatus(task, status) {

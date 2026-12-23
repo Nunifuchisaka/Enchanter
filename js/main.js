@@ -13,6 +13,7 @@ setInterval(() => {
   document.querySelectorAll('[data-live-since]').forEach((element) => {
     element.textContent = fmtClock(now - Number(element.dataset.liveSince));
   });
+  updateDocumentTitle(now);
 }, 1000);
 
 // CLIなど他の場所での変更を定期的に取り込む

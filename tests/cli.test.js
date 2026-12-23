@@ -25,6 +25,11 @@ function cli(dir, ...args) {
   return { code: result.status, out: result.stdout.trim(), err: result.stderr.trim() };
 }
 
+const localToday = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
 const readFile = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8'));
 
 const SAMPLE = {
@@ -76,10 +81,13 @@ test('recurring tasks keep their status: status/done fail, start and log do not 
     assert.equal(cli(dir, 'status', 'aaa111', 'wip').code, 0);
     // 恒常的なタスクにすると、未完了の状態は未着手に戻る
     assert.match(cli(dir, 'edit', 'aaa111', '-r', 'weekly').out, /^aaa111 todo /);
+    // doneは状態を変えず、今週の分を済みにする。--undoで取り消せる
+    assert.match(cli(dir, 'done', 'aaa111').out, /^aaa111 todo .*🔁weekly✓/);
+    assert.equal(readFile(dir).tasks.find((task) => task.id === 'aaa111').repeatDoneOn, localToday());
+    assert.match(cli(dir, 'done', 'aaa111', '--undo').out, /^aaa111 todo .*🔁weekly( |$)/);
+    assert.equal(readFile(dir).tasks.find((task) => task.id === 'aaa111').repeatDoneOn, null);
+    assert.equal(cli(dir, 'done', 'aaa222', '--undo').code, 1);
     const before = fs.readFileSync(path.join(dir, 'enchanter-data.json'), 'utf8');
-    const done = cli(dir, 'done', 'aaa111');
-    assert.equal(done.code, 1);
-    assert.match(done.err, /恒常的なタスク\(繰り返し\)は状態を変えられません/);
     // すでに未着手なら、恒常的なタスクでも要求どおりなので正常終了する
     assert.equal(cli(dir, 'status', 'aaa111', 'todo').code, 0);
     assert.equal(cli(dir, 'status', 'aaa111', 'review').code, 1);
@@ -112,7 +120,9 @@ test('finished recurring tasks: done again is a no-op, and they can only go back
     const task = readFile(dir).tasks.find((item) => item.id === 'aaa111');
     assert.equal(task.status, 'todo');
     assert.equal(task.completedAt, null);
-    assert.equal(cli(dir, 'done', 'aaa111').code, 1);
+    // 未着手へ戻したあとは、doneは状態を変えず今回分の済みになる
+    assert.match(cli(dir, 'done', 'aaa111').out, /^aaa111 todo .*🔁weekly✓/);
+    assert.equal(readFile(dir).tasks.find((item) => item.id === 'aaa111').status, 'todo');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -288,6 +298,55 @@ test('start --last starts from the end of the last entry finished today', () => 
     } finally {
       fs.rmSync(empty, { recursive: true, force: true });
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('project/client/category add create masters; add -p then finds the new project', () => {
+  const dir = tempDataDir(SAMPLE);
+  try {
+    assert.match(cli(dir, 'add', 'x', '-p', '新規').err, /project add <名前> で作成/);
+    assert.match(cli(dir, 'client', 'add', '新しい', '顧客').out, /^added client \S+ 新しい 顧客$/);
+    const project = cli(dir, 'project', 'add', '新規', '--client', '新しい', '--id', 'N-1', '--color', '#123abc');
+    assert.match(project.out, /^added project \S+ 新規 \(新しい 顧客\) \[N-1\]$/);
+    assert.equal(cli(dir, 'project', 'add', '新規', '--client', '新しい').code, 1);
+    assert.equal(cli(dir, 'project', 'add', '色', '--color', 'red').code, 1);
+    assert.match(cli(dir, 'category', 'add', 'デザイン').out, /^added category /);
+    assert.equal(cli(dir, 'category', 'add', 'デザイン').code, 1);
+    assert.equal(cli(dir, 'project', 'list').code, 1);
+    assert.match(cli(dir, 'add', 'y', '-p', '新規').out, /@新規/);
+    const data = readFile(dir);
+    const created = data.projects.find((item) => item.name === '新規');
+    assert.equal(created.color, '#123abc');
+    assert.equal(created.customId, 'N-1');
+    assert.equal(created.clientId, data.clients.find((item) => item.name === '新しい 顧客').id);
+    assert.ok(data.categories.some((item) => item.name === 'デザイン'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('daily backups older than the keep period are pruned, keeping at least the newest 7', () => {
+  const { createStore } = require(path.join(root, 'store.js'));
+  const dir = tempDataDir(SAMPLE);
+  try {
+    const backupDir = path.join(dir, 'backups');
+    fs.mkdirSync(backupDir);
+    const days = ['2026-01-01', '2026-01-02', '2026-09-01', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'];
+    days.forEach((day) => fs.writeFileSync(path.join(backupDir, `enchanter-${day}.json`), '{}'));
+    fs.writeFileSync(path.join(backupDir, 'memo.json'), '{}');
+    const store = createStore(dir, { backupKeepDays: 90 });
+    // 2026-12-23の90日前(9/24)より古い3件が対象。ただし新しい方から7件は残すので、消えるのは1/1と1/2だけ
+    assert.deepEqual(store.pruneOldBackups(backupDir, new Date(2026, 11, 23)).sort(), ['enchanter-2026-01-01.json', 'enchanter-2026-01-02.json']);
+    assert.ok(fs.existsSync(path.join(backupDir, 'enchanter-2026-09-01.json')));
+    assert.ok(fs.existsSync(path.join(backupDir, 'memo.json')));
+    // 0は無期限
+    assert.deepEqual(createStore(dir, { backupKeepDays: 0 }).pruneOldBackups(backupDir, new Date(2030, 0, 1)), []);
+    // 書き込みのついでに古いものが消える
+    fs.writeFileSync(path.join(backupDir, 'enchanter-2000-01-01.json'), '{}');
+    store.writeData(SAMPLE);
+    assert.equal(fs.existsSync(path.join(backupDir, 'enchanter-2000-01-01.json')), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

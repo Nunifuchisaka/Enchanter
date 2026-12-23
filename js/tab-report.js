@@ -79,32 +79,63 @@ function trendBuckets(fromStr, toStr) {
   return { buckets, bucketDays };
 }
 
-// 日別/週別の推移バーチャート
+// 推移グラフの目盛りの間隔(分)。目盛りが4本以内に収まる最小の間隔を選ぶ
+const TREND_TICK_STEPS_MIN = [15, 30, 60, 120, 180, 240, 300, 600, 1200, 2400, 4800, 9600];
+const TREND_TRACK_PX = 122; // .chart-col-trackの高さ
+const TREND_LABEL_PX = 28; // 棒の下の日付ラベルの領域(.chart-trendの高さ150px - TREND_TRACK_PX)
+
+function trendAxis(maxMs) {
+  const maxMin = maxMs / 60000;
+  const stepMin = TREND_TICK_STEPS_MIN.find((step) => maxMin / step <= 4) || Math.ceil(maxMin / 4 / 60) * 60;
+  const tickCount = Math.max(1, Math.ceil(maxMin / stepMin));
+  return { stepMs: stepMin * 60000, axisMaxMs: tickCount * stepMin * 60000, tickCount };
+}
+
+function fmtAxisTick(ms) {
+  const minutes = Math.round(ms / 60000);
+  return minutes < 60 ? `${minutes}分` : `${+(minutes / 60).toFixed(1)}h`;
+}
+
+// 棒の上に出す短い値(1時間未満は分、それ以上は時間・小数1桁。目盛りと同じ書き方)
+function fmtBarValue(ms) {
+  const minutes = Math.round(ms / 60000);
+  return minutes < 60 ? `${minutes}分` : `${+(ms / MS_PER_HOUR).toFixed(1)}h`;
+}
+
+// 日別/週別の推移バーチャート。左に時間の目盛り、背景に目盛り線、棒の上に値(本数が多いときは省く)
 function renderTrendChart(fromStr, toStr) {
   const { buckets, bucketDays } = trendBuckets(fromStr, toStr);
   if (!buckets.length) return '';
-  const maxMs = Math.max(1, ...buckets.map((bucket) => bucket.ms));
+  const { stepMs, axisMaxMs, tickCount } = trendAxis(Math.max(1, ...buckets.map((bucket) => bucket.ms)));
   const labelStep = Math.max(1, Math.ceil(buckets.length / 10));
+  const showValues = buckets.length <= 31;
+  const tickBottom = (ms) => TREND_LABEL_PX + Math.round((ms / axisMaxMs) * TREND_TRACK_PX);
+  const ticks = Array.from({ length: tickCount }, (_, i) => (i + 1) * stepMs);
+  const gridLines = ticks.map((ms) => `<span class="chart-grid-line" style="bottom:${tickBottom(ms)}px"></span>`).join('');
+  const axisLabels = ticks.map((ms) => `<span class="chart-axis-label" style="bottom:${tickBottom(ms)}px">${fmtAxisTick(ms)}</span>`).join('');
   const cols = buckets.map((bucket, i) => {
-    const pct = bucket.ms > 0 ? Math.max((bucket.ms / maxMs) * 100, 3) : 0;
+    const pct = bucket.ms > 0 ? Math.max((bucket.ms / axisMaxMs) * 100, 3) : 0;
     const rangeEndStr = toDateStr(new Date(bucket.end - MS_PER_DAY));
     const tip = bucketDays === 1
       ? `${fmtDateJa(bucket.day)}\n${fmtDur(bucket.ms)}`
       : `${fmtShortDate(bucket.day)} 〜 ${fmtShortDate(rangeEndStr)}\n${fmtDur(bucket.ms)}`;
     const showLabel = i % labelStep === 0 || i === buckets.length - 1;
+    const value = showValues && bucket.ms > 0 ? `<span class="chart-col-value">${fmtBarValue(bucket.ms)}</span>` : '';
     return `<div class="chart-col" title="${esc(tip)}">
-      <div class="chart-col-track"><div class="chart-col-bar" style="height:${pct}%"></div></div>
+      <div class="chart-col-track"><div class="chart-col-bar" style="height:${pct}%">${value}</div></div>
       <div class="chart-col-label">${showLabel ? esc(fmtShortDate(bucket.day)) : ''}</div>
     </div>`;
   }).join('');
   return `
     <div class="chart-block">
       <h3 class="chart-title">📈 ${bucketDays === 1 ? '日別' : '週別'}の推移</h3>
-      <div class="chart-trend-wrap"><div class="chart-trend" style="min-width:${Math.max(buckets.length * 22, 100)}px">${cols}</div></div>
+      <div class="chart-trend-frame">
+        <div class="chart-axis" aria-hidden="true">${axisLabels}</div>
+        <div class="chart-trend-wrap"><div class="chart-trend" style="min-width:${Math.max(buckets.length * 22, 100)}px">${gridLines}${cols}</div></div>
+      </div>
     </div>`;
 }
 
-// 内訳バーの行。割合は全体(grandTotal)に対するもの、バーの長さは行どうしの最大値に対するもの
 function breakdownBarsHtml(rows, grandTotal) {
   const maxMs = Math.max(1, ...rows.map((row) => row.ms));
   return rows.map((row) => {
@@ -297,6 +328,77 @@ function estimateRowsHtml() {
   }).join('');
 }
 
+/* ----- 振り返り(期間内に完了したタスク・計測し忘れの候補) ----- */
+
+// 期間内に完了したタスクと、その全期間の実績・見積との差(完了が古い順)
+function reviewCompletedTasks(fromStr, toStr, now = Date.now()) {
+  const { start, end } = reportRangeMs(fromStr, toStr);
+  const actualByTask = new Map();
+  for (const entry of data.entries) {
+    actualByTask.set(entry.taskId, (actualByTask.get(entry.taskId) || 0) + entryDur(entry, now));
+  }
+  return data.tasks
+    .filter((task) => task.status === 'done' && Number.isFinite(task.completedAt) && task.completedAt >= start && task.completedAt < end)
+    .sort((a, b) => a.completedAt - b.completedAt)
+    .map((task) => {
+      const actualMs = actualByTask.get(task.id) || 0;
+      const estimateMs = task.estimateMinutes ? task.estimateMinutes * MS_PER_MINUTE : null;
+      return { task, actualMs, estimateMs, diffMs: estimateMs === null ? null : actualMs - estimateMs };
+    });
+}
+
+// 計測し忘れの候補: 期間内(今日まで)の平日で、作業記録が1件もない日
+function reviewUnrecordedWeekdays(fromStr, toStr, now = Date.now()) {
+  const lastDay = toStr < todayStr() ? toStr : todayStr();
+  const days = [];
+  for (let day = fromStr; day <= lastDay; day = addDays(day, 1)) {
+    const weekday = fromDateStr(day).getDay();
+    if (weekday === 0 || weekday === 6) continue;
+    const { start, end } = reportRangeMs(day, day);
+    if (!data.entries.some((entry) => overlapMs(entry, start, end, now) > 0)) days.push(day);
+  }
+  return days;
+}
+
+function fmtSignedDur(ms) {
+  return `${ms > 0 ? '+' : ms < 0 ? '−' : '±'}${fmtDur(Math.abs(ms))}`;
+}
+
+function renderReviewCard(fromStr, toStr) {
+  const completed = reviewCompletedTasks(fromStr, toStr);
+  const missing = reviewUnrecordedWeekdays(fromStr, toStr);
+  const estimated = completed.filter((row) => row.estimateMs !== null);
+  const totalDiff = estimated.reduce((sum, row) => sum + row.diffMs, 0);
+  const summary = [
+    `完了 <strong>${completed.length}</strong>件`,
+    estimated.length ? `見積との差 <strong>${fmtSignedDur(totalDiff)}</strong>(見積のある${estimated.length}件)` : '',
+    `記録のない平日 <strong>${missing.length}</strong>日`,
+  ].filter(Boolean).join('<span class="review-sep">・</span>');
+  const completedRows = completed.map(({ task, actualMs, estimateMs, diffMs }) => `<tr>
+      <td>${esc(fmtShortDate(toDateStr(new Date(task.completedAt))))}</td>
+      <td>${esc(task.title)}${task.projectId && projectById(task.projectId) ? ` <span class="review-project">${esc(projectLabel(task.projectId))}</span>` : ''}</td>
+      <td class="num">${fmtDur(actualMs)}</td>
+      <td class="num">${estimateMs === null ? '—' : fmtDur(estimateMs)}</td>
+      <td class="num${diffMs > 0 ? ' review-over' : ''}">${diffMs === null ? '—' : fmtSignedDur(diffMs)}</td>
+    </tr>`).join('');
+  const missingChips = missing.map((day) => {
+    const label = `${fmtShortDate(day)}(${WEEKDAY_LABELS[fromDateStr(day).getDay()]})`;
+    return `<button class="chip review-day" data-action="review-open-day" data-day="${esc(day)}" title="タイムラインでこの日を開いて記録を追加">${esc(label)}</button>`;
+  }).join('');
+  return `
+    <div class="card review-card">
+      <h2>🔍 期間の振り返り</h2>
+      <p class="review-summary">${summary}</p>
+      <h3 class="chart-title">✅ 完了したタスク</h3>
+      ${completed.length ? `<div class="report-table-wrap"><table class="report-table">
+        <thead><tr><th>完了日</th><th>タスク</th><th class="num">実績</th><th class="num">見積</th><th class="num">差</th></tr></thead>
+        <tbody>${completedRows}</tbody></table></div>
+        <p class="chart-note">※ 実績は期間にかかわらず、そのタスクの全期間の累計です</p>` : '<p class="empty">この期間に完了したタスクはありません</p>'}
+      <h3 class="chart-title">🕳 計測し忘れの候補(記録のない平日)</h3>
+      ${missing.length ? `<div class="review-days">${missingChips}</div>` : '<p class="empty">記録のない平日はありません</p>'}
+    </div>`;
+}
+
 function renderReport() {
   const tree = buildReportTree(ui.reportFrom, ui.reportTo);
   const grandTotal = [...tree.values()].reduce((sum, clientNode) => sum + clientNode.total, 0);
@@ -332,6 +434,7 @@ function renderReport() {
           </table>
         </div>` : '<p class="empty">この期間の作業記録はありません</p>'}
     </div>
+    ${renderReviewCard(ui.reportFrom, ui.reportTo)}
     <div class="card">
       <h2>プロジェクト別 見積と実績</h2>
       <p class="task-meta">見積を設定したタスクのみ、全期間の累計で比較します（上の日付範囲とは独立）。未完了・繰り返しタスクも含むため、差は最終的な見積誤差とは限りません。</p>

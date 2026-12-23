@@ -251,6 +251,18 @@ function commitTodoGroupMove(key, columnIndex, beforeKey) {
 }
 
 document.addEventListener('click', (event) => {
+  // 開閉を記憶する折りたたみ(絞り込み欄など)。クリック時点のopenは切り替わる前の値
+  const summary = event.target.closest('summary');
+  const details = summary && summary.parentElement;
+  if (details && details.dataset && 'rememberOpen' in details.dataset && details.dataset.detailsKey) {
+    rememberDetailsOpen(details.dataset.detailsKey, !details.open);
+  }
+  // 行の「⋯」メニューは、そのメニューの外をクリックしたら閉じる
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('details.row-menu[open]').forEach((menu) => {
+      if (!menu.contains(event.target)) menu.open = false;
+    });
+  }
   const element = event.target.closest('[data-action]');
   // 削除の確認状態は、そのゴミ箱以外のどこかをクリックしたら解除する
   if (armedDeleteTaskId && !(element && element.dataset.action === 'del-task' && element.dataset.id === armedDeleteTaskId)) {
@@ -365,6 +377,11 @@ document.addEventListener('click', (event) => {
       renderAll();
       document.querySelector('[data-action-submit="save-task"] input[name="title"]')?.focus();
       return;
+    case 'toggle-repeat-done': {
+      const task = taskById(id);
+      if (task && setRepeatDone(task, !isRepeatDoneNow(task))) save();
+      break;
+    }
     case 'cycle-status': {
       const task = taskById(id);
       if (!task) return;
@@ -454,6 +471,13 @@ document.addEventListener('click', (event) => {
       break;
     case 'tl-today':
       ui.timelineDate = todayStr();
+      break;
+    case 'review-open-day':
+      // 振り返りの「記録のない平日」から、その日のタイムラインを開いて記録を足せるようにする
+      if (/^\d{4}-\d{2}-\d{2}$/.test(element.dataset.day || '')) {
+        ui.timelineDate = element.dataset.day;
+        ui.tab = 'timeline';
+      }
       break;
     case 'gantt-shift':
       ui.ganttStart = addDays(ui.ganttStart, Number(element.dataset.days));
@@ -1103,6 +1127,13 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
+    const openMenu = document.querySelector('details.row-menu[open]');
+    if (openMenu) {
+      openMenu.open = false;
+      openMenu.querySelector('summary')?.focus();
+      disarmTaskDelete();
+      return;
+    }
     if (armedDeleteTaskId) {
       disarmTaskDelete();
       return;

@@ -62,7 +62,7 @@ test('recurring tasks cannot change status from the todo row, kanban or a timer 
   ];`);
   const html = run('renderTodo()');
   assert.ok(!html.includes('data-action="cycle-status" data-id="r1"'));
-  assert.ok(html.includes('status-locked'));
+  assert.ok(html.includes('data-action="toggle-repeat-done" data-id="r1"'));
   assert.ok(html.includes('data-action="cycle-status" data-id="n1"'));
   listeners.click({ target: { closest: () => ({ dataset: { action: 'cycle-status', id: 'r1' } }) } });
   assert.equal(run("taskById('r1').status"), 'todo');
@@ -1098,7 +1098,7 @@ test('todo rows and the compare board render escaped candidates, and the board o
   assert.ok(row.includes('referrerpolicy="no-referrer"'));
   assert.ok(row.includes('🏆 採用: &quot;&gt;&lt;img'));
   assert.ok(!row.includes('<img src=x'));
-  assert.ok(row.includes('compare-open-btn is-empty')); // 候補が無いタスクにも追加の入口がある
+  assert.ok(row.includes('🖼 画像候補を追加')); // 候補が無いタスクにも(行のメニューに)追加の入口がある
   assert.equal(run('renderCompareOverlay()'), '');
 
   run(`location = { hash: '#kanban?compare=t', pathname: '/', search: '' };`);
@@ -1413,4 +1413,149 @@ test('google status reports expired only while the marker exists and no token is
     child.kill();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/* ---------- 改善案(恒常的なタスクの今回分・タブ名・絞り込み欄・集計グラフ・振り返り・行のメニュー) ---------- */
+
+test('recurring tasks: the current period can be checked off, sinks to the bottom and resets next period', () => {
+  const { run, listeners } = client();
+  // 2026-12-23は水曜日。今週は12/21(月)から
+  assert.equal(run("repeatPeriodStart('weekly', '2026-12-23')"), '2026-12-21');
+  assert.equal(run("repeatPeriodStart('monthly', '2026-12-23')"), '2026-12-01');
+  assert.equal(run("repeatPeriodStart('daily', '2026-12-23')"), '2026-12-23');
+  assert.equal(run("isRepeatDoneNow({repeat:'weekly', repeatDoneOn:'2026-12-21'}, '2026-12-27')"), true);
+  assert.equal(run("isRepeatDoneNow({repeat:'weekly', repeatDoneOn:'2026-12-27'}, '2026-12-28')"), false);
+  assert.equal(run("isRepeatDoneNow({repeat:'daily', repeatDoneOn:'2026-12-22'}, '2026-12-23')"), false);
+  assert.equal(run("isRepeatDoneNow({repeat:null, repeatDoneOn:'2026-12-23'}, '2026-12-23')"), false);
+
+  run(`data.tasks = [
+    {id:'r1', title:'Daily A', status:'todo', repeat:'daily', createdAt:1},
+    {id:'r2', title:'Daily B', status:'todo', repeat:'daily', createdAt:2}
+  ];
+  data.entries = [{id:'e1', taskId:'r1', start:Date.now() - 60000, end:null}];`);
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'toggle-repeat-done', id: 'r1' } }) } });
+  assert.equal(run("taskById('r1').repeatDoneOn"), run('todayStr()'));
+  assert.equal(run("taskById('r1').status"), 'todo');
+  assert.notEqual(run("data.entries[0].end"), null, '済みにすると計測も止まる');
+  const html = run('renderTodo()');
+  const recurring = html.slice(html.indexOf('task-group-recurring'));
+  assert.ok(recurring.indexOf('Daily B') < recurring.indexOf('Daily A'), '済んだものは下に回る');
+  assert.ok(html.includes('今日は済み'));
+  assert.ok(html.includes('status-repeat-done'));
+  assert.ok(html.includes('aria-pressed="true"'));
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'toggle-repeat-done', id: 'r1' } }) } });
+  assert.equal(run("taskById('r1').repeatDoneOn"), null);
+  // 繰り返しでないタスクには付かない
+  assert.equal(run("setRepeatDone({id:'x', status:'todo'}, true)"), false);
+});
+
+test('sanitizeData keeps repeatDoneOn only as a date on recurring tasks', () => {
+  const { sanitizeData } = require(path.join(root, 'store.js'));
+  const tasks = sanitizeData({ tasks: [
+    { id: 'a', repeat: 'weekly', repeatDoneOn: '2026-12-21' },
+    { id: 'b', repeat: 'weekly', repeatDoneOn: '"><img>' },
+    { id: 'c', repeat: null, repeatDoneOn: '2026-12-21' },
+  ] }).tasks;
+  assert.deepEqual(tasks.map((task) => task.repeatDoneOn), ['2026-12-21', null, null]);
+});
+
+test('the browser tab title shows the longest running timer and warns after 8 hours', () => {
+  const { run } = client();
+  assert.equal(run('runningDocumentTitle(1000)'), 'Enchanter - タスク管理');
+  run(`data.tasks = [{id:'a', title:'請求書', status:'in_progress'}, {id:'b', title:'メール', status:'in_progress'}];
+    data.entries = [{id:'e1', taskId:'a', start:0, end:null}];`);
+  assert.equal(run('runningDocumentTitle((42 * 60 + 5) * 1000)'), '▶ 0:42 請求書 - Enchanter');
+  run("data.entries.push({id:'e2', taskId:'b', start:60000, end:null});");
+  assert.equal(run('runningDocumentTitle(2 * 3600 * 1000)'), '▶ 2:00 請求書 ほか1件 - Enchanter');
+  assert.equal(run('runningDocumentTitle(9 * 3600 * 1000)'), '⚠ ▶ 9:00 請求書 ほか1件 - Enchanter');
+  run('updateDocumentTitle(9 * 3600 * 1000)');
+  assert.equal(run('document.title'), '⚠ ▶ 9:00 請求書 ほか1件 - Enchanter');
+});
+
+test('the filter panel remembers whether it was last opened or closed', () => {
+  const { run, listeners, context } = client();
+  const store = new Map();
+  context.localStorage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)) };
+  run("ui.tab = 'todo';");
+  assert.ok(/class="filter-panel" data-details-key="todo-filters" data-remember-open open/.test(run('renderTodo()')));
+  // 開いている絞り込み欄の見出しをクリックすると「閉じた」と記憶する
+  const details = { dataset: { detailsKey: 'todo-filters', rememberOpen: '' }, open: true };
+  listeners.click({ target: { closest: (selector) => (selector === 'summary' ? { parentElement: details } : null) } });
+  assert.equal(run("rememberedDetailsOpen('todo-filters')"), false);
+  assert.ok(/class="filter-panel" data-details-key="todo-filters" data-remember-open>/.test(run('renderTodo()')));
+  // 絞り込み中は記憶にかかわらず開く
+  run("ui.todoFilterTag = 'x';");
+  assert.ok(/data-remember-open open/.test(run('renderTodo()')));
+  // localStorageが使えなくても描画は止まらない
+  context.localStorage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+  run("ui.todoFilterTag = ''; rememberDetailsOpen('todo-filters', true);");
+  assert.equal(run("rememberedDetailsOpen('todo-filters')"), null);
+});
+
+test('the trend chart has an hour axis with grid lines and value labels on the bars', () => {
+  const { run } = client();
+  assert.deepEqual(JSON.parse(run('JSON.stringify(trendAxis(45 * 60000))')), { stepMs: 15 * 60000, axisMaxMs: 45 * 60000, tickCount: 3 });
+  assert.deepEqual(JSON.parse(run('JSON.stringify(trendAxis(5.5 * 3600000))')), { stepMs: 2 * 3600000, axisMaxMs: 6 * 3600000, tickCount: 3 });
+  run(`data.tasks = [{id:'a', title:'A', status:'todo'}];
+    const day = fromDateStr('2026-12-22').getTime();
+    data.entries = [{id:'e1', taskId:'a', start:day + 9 * 3600000, end:day + 10.5 * 3600000}];`);
+  const html = run("renderTrendChart('2026-12-21', '2026-12-23')");
+  assert.ok(html.includes('<span class="chart-col-value">1.5h</span>'));
+  assert.equal((html.match(/class="chart-grid-line"/g) || []).length, 3);
+  assert.ok(html.includes('>30分</span>') && html.includes('>1.5h</span>'));
+  // 本数が多い(31本超)ときは棒の上の値を省く
+  assert.ok(!run("renderTrendChart('2026-10-01', '2026-11-30')").includes('chart-col-value'));
+});
+
+test('task rows keep timer and today in front and move resume, images, edit and delete into the row menu', () => {
+  const { run } = client();
+  run(`data.tasks = [{id:'a', title:'A', status:'todo', todayDate: todayStr()}, {id:'b', title:'B', status:'done', completedAt: 1}];
+    data.entries = [{id:'e', taskId:'a', start: Date.now() - 120000, end: Date.now() - 60000}];`);
+  const row = run("todoTaskRow(taskById('a'), Date.now(), lastEndedEntryToday())");
+  const front = row.slice(row.indexOf('task-actions'), row.indexOf('row-menu'));
+  assert.ok(front.includes('data-action="start-timer"'));
+  assert.ok(front.includes('data-action="toggle-today"') && front.includes('aria-pressed="true"') && front.includes('★'));
+  assert.ok(!front.includes('del-task') && !front.includes('start-timer-from-last'));
+  const menu = row.slice(row.indexOf('row-menu'));
+  assert.ok(menu.includes('data-action="start-timer-from-last"'));
+  assert.ok(menu.includes('data-action="edit-task"'));
+  assert.ok(menu.includes('data-action="del-task"') && menu.includes('もう一度押すと削除'));
+  assert.ok(!/<details class="row-menu" open/.test(row));
+  // 削除の確認中は再描画されてもメニューを開いたままにする
+  run("armedDeleteTaskId = 'a';");
+  assert.ok(/<details class="row-menu" open/.test(run("todoTaskRow(taskById('a'), Date.now(), null)")));
+  // 完了済みは今日やる・計測し忘れの開始を出さない
+  const done = run("todoTaskRow(taskById('b'), Date.now(), lastEndedEntryToday())");
+  assert.ok(!done.includes('toggle-today') && !done.includes('start-timer-from-last'));
+});
+
+test('the review card lists tasks finished in the range with estimate gaps and weekdays without records', () => {
+  const { run, listeners } = client();
+  run(`const at = (day, hour) => fromDateStr(day).getTime() + hour * 3600000;
+    data.projects = [{id:'p', name:'<Web>', color:'#123456'}];
+    data.tasks = [
+      {id:'a', title:'<b>請求</b>', status:'done', completedAt: at('2026-12-15', 18), estimateMinutes: 60, projectId:'p'},
+      {id:'b', title:'メモ', status:'done', completedAt: at('2026-12-14', 9)},
+      {id:'c', title:'先月', status:'done', completedAt: at('2026-11-30', 9)},
+      {id:'d', title:'未完了', status:'todo'}
+    ];
+    data.entries = [
+      {id:'e1', taskId:'a', start: at('2026-12-15', 9), end: at('2026-12-15', 10.5)},
+      {id:'e2', taskId:'d', start: at('2026-12-17', 9), end: at('2026-12-17', 10)}
+    ];`);
+  const rows = JSON.parse(run("JSON.stringify(reviewCompletedTasks('2026-12-14', '2026-12-20').map((row) => [row.task.id, row.actualMs, row.diffMs]))"));
+  assert.deepEqual(rows, [['b', 0, null], ['a', 5400000, 1800000]]);
+  // 12/14〜12/20の平日のうち、記録があるのは15日と17日だけ
+  assert.deepEqual(JSON.parse(run("JSON.stringify(reviewUnrecordedWeekdays('2026-12-14', '2026-12-20'))")), ['2026-12-14', '2026-12-16', '2026-12-18']);
+  // 未来の日は候補にしない
+  assert.deepEqual(JSON.parse(run("JSON.stringify(reviewUnrecordedWeekdays(addDays(todayStr(), 1), addDays(todayStr(), 7)))")), []);
+  const html = run("renderReviewCard('2026-12-14', '2026-12-20')");
+  assert.ok(html.includes('完了 <strong>2</strong>件'));
+  assert.ok(html.includes('+30分'));
+  assert.ok(html.includes('&lt;b&gt;請求&lt;/b&gt;') && html.includes('&lt;Web&gt;'));
+  assert.ok(html.includes('data-action="review-open-day" data-day="2026-12-16"'));
+  assert.ok(run("ui.reportFrom = '2026-12-14'; ui.reportTo = '2026-12-20'; renderReport()").includes('期間の振り返り'));
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'review-open-day', day: '2026-12-16' } }) } });
+  assert.equal(run('ui.tab'), 'timeline');
+  assert.equal(run('ui.timelineDate'), '2026-12-16');
 });

@@ -26,7 +26,7 @@ const HELP = `Enchanter CLI (サーバー不要。起動中の画面には数秒
 詳細  show <id>
 追加  add <タイトル> [オプション]
 編集  edit <id> [--title 新タイトル] [オプション]   値に - を渡すと消去
-状態  status <id> <todo|wip|review|done>   / done <id>   (完了で計測停止。恒常的なタスク(-r)は変更不可)
+状態  status <id> <todo|wip|review|done>   / done <id>   (完了で計測停止。恒常的なタスク(-r)は状態を変えず、done で今回分(今日・今週・今月)を済みに、done <id> --undo で取り消し)
 今日  pin <id>  (☆今日やるの切替)
 計測  start <id> [--last 直前の計測の終了時刻から(今日の分のみ。計測し忘れ用)] / stop [id] (省略で全停止) / running
 記録  log <id> <開始> <終了>   例: log ab12 10:00 11:30 / log ab12 11/5T10:00 11/5T12:00
@@ -35,12 +35,13 @@ const HELP = `Enchanter CLI (サーバー不要。起動中の画面には数秒
       img <id> pick|good|out|rm <番号> / img <id> name <番号> <名前> / img <id> note <番号> <メモ>
 削除  rm <id>  (作業記録も削除)
 集計  sum [--from 日付] [--to 日付]  (既定は今日)
-マスタ projects  (クライアント/プロジェクト/カテゴリ)
+マスタ projects  (クライアント/プロジェクト/カテゴリの一覧)
+      project add <名前> [--client クライアント] [--id 任意のID] [--color #RRGGBB] / client add <名前> / category add <名前>
 オプション: -p プロジェクト -c カテゴリ --start 日付[T時刻] --end 日付[T時刻] -i 重要度0-3 -w 重さ0-3
   -e 見積(分) -t タグ(カンマ区切り) --note メモ -r daily|weekly|monthly
   -l 資料リンク("URL" か "タイトル URL"。URLはD:\\a\\b.mp4 のようなファイルのパスも可。複数回可。editでは追加、-l - で全消去) --unlink 番号(editで削除)
 日付: YYYY-MM-DD, M/D, today, tomorrow, +N, -N   id/プロジェクト名は一意なら前方一致・部分一致で可
-一覧の形式: id 状態 [!重要度] タイトル [@プロジェクト] [#タグ] [予定] [実績/見積] [☆今日] [▶計測中] [🔗リンク数] [🖼画像候補数(🏆採用済み)] [小項目 済/全]
+一覧の形式: id 状態 [!重要度] タイトル [@プロジェクト] [#タグ] [予定] [🔁繰り返し(✓今回分済み)] [実績/見積] [☆今日] [▶計測中] [🔗リンク数] [🖼画像候補数(🏆採用済み)] [小項目 済/全]
 画像候補の形式: 番号 [🏆採用|◎有力|✕外す] 名前 ファイル名|URL [— メモ]`;
 
 const STATUS_ALIASES = {
@@ -52,8 +53,9 @@ const VALUE_OPTIONS = {
   i: 'importance', importance: 'importance', w: 'weight', weight: 'weight', e: 'estimate', estimate: 'estimate',
   t: 'tags', tags: 'tags', tag: 'tags', note: 'note', l: 'links', link: 'links', unlink: 'unlink', r: 'repeat', repeat: 'repeat', title: 'title',
   q: 'query', s: 'status', status: 'status', n: 'limit', limit: 'limit', from: 'from', to: 'to',
+  client: 'client', id: 'customId', color: 'color',
 };
-const FLAG_OPTIONS = { a: 'all', all: 'all', done: 'doneOnly', today: 'today', last: 'fromLast' };
+const FLAG_OPTIONS = { a: 'all', all: 'all', done: 'doneOnly', today: 'today', last: 'fromLast', undo: 'undo' };
 
 class CliError extends Error {}
 const fail = (message) => { throw new CliError(message); };
@@ -100,8 +102,8 @@ function loadLogic(rawData) {
     save = () => {}; renderAll = () => {};
     syncEntryToGoogle = (entry) => { if (entry && entry.end !== null) __synced.push(entry); };`, context);
   const logic = vm.runInContext(`({
-    get data() { return data; }, uid, taskById, projectById, clientById, categoryById, runningEntries,
-    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, isStatusLocked, canChangeStatus, canRevertToTodo, resetLockedStatus, compareActiveTasks,
+    get data() { return data; }, uid, PALETTE, taskById, projectById, clientById, categoryById, runningEntries,
+    runningEntryForTask, startTimer, startTimerFromLastEnd, stopTimer, stopAllTimers, setTaskStatus, setRepeatDone, isRepeatDoneNow, isStatusLocked, canChangeStatus, canRevertToTodo, resetLockedStatus, compareActiveTasks,
     taskImages, imageLabel, addTaskImages, toggleImageMark, togglePickImage, removeTaskImage,
     parseTags, parseLinks, parseLevel, parseEstimate, planLabel, isOverdue, isDueToday, todayStr, toDateStr,
     fromDateStr, addDays, entryDur, overlapMs, reportRangeMs, timeToTimestamp, googleEventTitle,
@@ -175,7 +177,8 @@ function resolveNamed(items, query, noun, extraNames = () => []) {
   const partial = items.filter((item) => names(item).some((name) => name.includes(lower)));
   if (partial.length === 1) return partial[0];
   if (partial.length > 1) fail(`${noun}が曖昧です: ${text} → ${partial.slice(0, 5).map((item) => item.name).join(', ')}`);
-  return fail(`${noun}が見つかりません: ${text} (node cli.js projects で一覧)`);
+  const create = { プロジェクト: 'project add', クライアント: 'client add', カテゴリ: 'category add' }[noun];
+  return fail(`${noun}が見つかりません: ${text} (node cli.js projects で一覧${create ? `、node cli.js ${create} <名前> で作成` : ''})`);
 }
 
 function resolveProject(L, query) {
@@ -206,6 +209,7 @@ function taskLine(L, task, now = Date.now()) {
   if (project) parts.push(`@${project.name}`);
   (task.tags || []).forEach((tag) => parts.push(`#${tag}`));
   if (task.plannedStart) parts.push(L.planLabel(task) + (task.status !== 'done' && L.isOverdue(task, L.todayStr()) ? '(超過)' : ''));
+  if (task.repeat) parts.push(`🔁${task.repeat}${L.isRepeatDoneNow(task) ? '✓' : ''}`);
   const spent = taskSpentMs(L, task.id, now);
   if (spent > 0 || task.estimateMinutes) {
     parts.push(task.estimateMinutes ? `${dur(spent)}/${dur(task.estimateMinutes * 60000)}` : dur(spent));
@@ -453,7 +457,16 @@ const COMMANDS = {
     return { changed, output: taskLine(L, task) };
   },
 
-  done: (L, { positional }) => COMMANDS.status(L, { positional: [positional[0], 'done'] }),
+  // 恒常的なタスクは完了の代わりに今回分(今日・今週・今月)を済みにする(--undoで取り消す)
+  done(L, { positional, options }) {
+    const task = findTask(L, positional[0]);
+    if (task.repeat && !L.canRevertToTodo(task)) {
+      const changed = L.setRepeatDone(task, !options.undo);
+      return { changed, output: taskLine(L, task) };
+    }
+    if (options.undo) fail('--undo は恒常的なタスク(-r)の今回分の済みを取り消すときだけ使えます');
+    return COMMANDS.status(L, { positional: [positional[0], 'done'] });
+  },
 
   pin(L, { positional }) {
     const task = findTask(L, positional[0]);
@@ -572,9 +585,52 @@ const COMMANDS = {
       lines.push(`project ${project.id} ${project.name}${client ? ` (${client.name})` : ''}${project.customId ? ` [${project.customId}]` : ''}`);
     });
     L.data.categories.forEach((category) => lines.push(`category ${category.id} ${category.name}`));
-    return { output: lines.length ? lines.join('\n') : '(未登録。画面の管理タブで作成)' };
+    return { output: lines.length ? lines.join('\n') : '(未登録。node cli.js project add <名前> などで作成)' };
+  },
+
+  // マスタの追加。同じ名前(プロジェクトは同じクライアント内)があれば作らずにエラーにする
+  project(L, { positional, options }) {
+    const name = masterAddName(positional, 'project');
+    const client = options.client ? resolveNamed(L.data.clients, options.client, 'クライアント') : null;
+    if (L.data.projects.some((project) => project.name === name && (project.clientId || null) === (client ? client.id : null))) {
+      fail(`同じ名前のプロジェクトがあります: ${name}`);
+    }
+    if (options.color !== undefined && !/^#[0-9a-f]{6}$/i.test(options.color)) fail(`色は #RRGGBB で指定してください: ${options.color}`);
+    const project = {
+      id: L.uid(),
+      name,
+      customId: options.customId ? String(options.customId).trim() || null : null,
+      clientId: client ? client.id : null,
+      color: options.color || L.PALETTE[L.data.projects.length % L.PALETTE.length],
+    };
+    L.data.projects.push(project);
+    return { changed: true, output: `added project ${project.id} ${project.name}${client ? ` (${client.name})` : ''}${project.customId ? ` [${project.customId}]` : ''}` };
+  },
+
+  client(L, { positional }) {
+    const name = masterAddName(positional, 'client');
+    if (L.data.clients.some((client) => client.name === name)) fail(`同じ名前のクライアントがあります: ${name}`);
+    const client = { id: L.uid(), name };
+    L.data.clients.push(client);
+    return { changed: true, output: `added client ${client.id} ${client.name}` };
+  },
+
+  category(L, { positional }) {
+    const name = masterAddName(positional, 'category');
+    if (L.data.categories.some((category) => category.name === name)) fail(`同じ名前のカテゴリがあります: ${name}`);
+    const category = { id: L.uid(), name };
+    L.data.categories.push(category);
+    return { changed: true, output: `added category ${category.id} ${category.name}` };
   },
 };
+
+// project/client/category の add <名前>。名前は空白を含めて残りの引数をつなげる
+function masterAddName(positional, noun) {
+  if (positional[0] !== 'add') fail(`使い方: node cli.js ${noun} add <名前>  (一覧は node cli.js projects)`);
+  const name = positional.slice(1).join(' ').trim();
+  if (!name) fail('名前を指定してください');
+  return name;
+}
 
 /* ---------- Googleカレンダー同期(任意) ---------- */
 
