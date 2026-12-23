@@ -337,6 +337,23 @@ async function retryGoogleSync() {
   await Promise.all(retryable.map(syncEntryToGoogle));
 }
 
+// 資料リンクのローカルファイルを、サーバーのOSの既定のアプリで開いてもらう
+async function openLocalFile(url) {
+  try {
+    const response = await fetch('/api/open-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'enchanter' },
+      body: JSON.stringify({ url }),
+    });
+    if (response.ok) return;
+    const body = await response.json().catch(() => ({}));
+    alert(body.error || 'ファイルを開けませんでした');
+  } catch (error) {
+    console.error('ローカルファイルを開けませんでした', error);
+    alert('ファイルを開けませんでした。サーバー(server.js)が起動しているか確認してください。');
+  }
+}
+
 // 削除した作業記録のGoogleカレンダー予定を削除する(未連携なら何もしない、失敗しても削除操作はブロックしない)
 function removeEntriesFromGoogle(entries) {
   if (entries.length === 0 || !ui.googleStatus.connected) return;
