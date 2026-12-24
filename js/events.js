@@ -1126,7 +1126,8 @@ function startTimelineDrag(event, element) {
       if (!task || !isGanttPlanMovable(task, column.dataset.day)) return;
       const start = timeToTimestamp(dayStart, task.plannedStartTime);
       const end = task.plannedEndTime ? timeToTimestamp(dayStart, task.plannedEndTime) : dayStart + MS_PER_DAY;
-      target = { id: task.id, start, end: end > start ? end : dayStart + MS_PER_DAY };
+      // 終了時刻のない予定は、終わりを決めないまま(その日の終わりまでとして)開始だけを動かす
+      target = { id: task.id, start, end: end > start ? end : dayStart + MS_PER_DAY, openEnd: !task.plannedEndTime };
     } else {
       target = entryById(element.dataset.id);
     }
@@ -1149,6 +1150,7 @@ function startTimelineDrag(event, element) {
     entryId: target ? target.id : null,
     origStart: target ? target.start : null,
     origEnd: target ? target.end : null,
+    openEnd: Boolean(target && target.openEnd),
     result: null,
   };
   element.setPointerCapture(event.pointerId);
@@ -1178,8 +1180,13 @@ function timelineDragResult(drag, event) {
     let start = roundToStep(drag.origStart + dayDelta * MS_PER_DAY + deltaMs, snapMs);
     const duration = drag.origEnd - drag.origStart;
     if (drag.planMode) {
-      // 予定はその日の中に収める
-      start = Math.max(drag.dayStart, Math.min(drag.dayStart + MS_PER_DAY - duration, start));
+      // 予定はその日の中に収める。終了時刻のない予定は、終わりをその日の終わりに置いたまま開始だけを動かす
+      const dayEnd = drag.dayStart + MS_PER_DAY;
+      if (drag.openEnd) {
+        start = Math.max(drag.dayStart, Math.min(dayEnd - snapMs, start));
+        return { column, start, end: dayEnd };
+      }
+      start = Math.max(drag.dayStart, Math.min(dayEnd - duration, start));
     }
     return { column, start, end: start + duration };
   }
@@ -1256,7 +1263,9 @@ function finishTimelineDrag(event, commit) {
       const minuteOf = (timestamp) => Math.round((timestamp - drag.dayStart) / MS_PER_MINUTE);
       changeTaskPlan(task, {
         plannedStartTime: minutesToTime(minuteOf(result.start)),
-        plannedEndTime: minuteOf(result.end) >= MINUTES_PER_DAY ? '23:59' : minutesToTime(minuteOf(result.end)),
+        plannedEndTime: drag.openEnd
+          ? null
+          : (minuteOf(result.end) >= MINUTES_PER_DAY ? '23:59' : minutesToTime(minuteOf(result.end))),
       });
       save();
     }
