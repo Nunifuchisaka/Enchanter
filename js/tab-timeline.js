@@ -2,49 +2,11 @@
 
 // Enchanter: タイムラインタブの描画(計測バー・日ごとのリスト・カレンダー)
 
-/* ----- 時間軸の共通部品(ガントの1日表示と共用) ----- */
+/* ----- 予定の一覧 ----- */
 
-const TIMELINE_LANE_WIDTH = 136;
-const TIMELINE_LANE_PAD = 4;
-
-// 時間が重なる項目を横方向のレーンへ振り分ける。各項目にlaneを設定し、必要なレーン数を返す
-function assignLanes(items) {
-  const lanes = [];
-  const sorted = [...items].sort((a, b) => a.start - b.start);
-  for (const item of sorted) {
-    let placed = false;
-    for (let i = 0; i < lanes.length; i++) {
-      if (lanes[i][lanes[i].length - 1].clipEnd <= item.clipStart) {
-        lanes[i].push(item);
-        item.lane = i;
-        placed = true;
-        break;
-      }
-    }
-    if (!placed) {
-      item.lane = lanes.length;
-      lanes.push([item]);
-    }
-  }
-  return lanes.length;
-}
-
-function laneLeftPx(lane) {
-  return TIMELINE_LANE_PAD + lane * TIMELINE_LANE_WIDTH;
-}
-
-// 時間軸上のブロックの位置と高さ(日の範囲に対する%)。極端に短い項目も見えるよう高さに下限を設ける
-function timelineBlockPosition(item, dayStart) {
-  const top = ((item.clipStart - dayStart) / MS_PER_DAY) * 100;
-  const height = ((item.clipEnd - item.clipStart) / MS_PER_DAY) * 100;
-  return `top:${top}%;height:${Math.max(height, 0.4)}%;left:${laneLeftPx(item.lane)}px`;
-}
-
-// 指定日の予定一覧。untimedOnlyなら時刻指定のないタスクだけを出す
-function renderPlannedForDay(day, { untimedOnly = false, label = '📅 この日の予定:' } = {}) {
-  let tasks = data.tasks.filter((task) => task.plannedStart && task.plannedStart <= day && day <= task.plannedEnd);
-  if (untimedOnly) tasks = tasks.filter((task) => !hasTimeOnDay(task, day));
-  tasks = tasks.sort((a, b) =>
+// 指定日の予定一覧
+function renderPlannedForDay(day, { label = '📅 この日の予定:' } = {}) {
+  const tasks = data.tasks.filter((task) => task.plannedStart && task.plannedStart <= day && day <= task.plannedEnd).sort((a, b) =>
     TASK_STATUS_ORDER.indexOf(a.status) - TASK_STATUS_ORDER.indexOf(b.status) || b.createdAt - a.createdAt);
   if (!tasks.length) return '';
   const items = tasks.map((task) => `
@@ -53,12 +15,6 @@ function renderPlannedForDay(day, { untimedOnly = false, label = '📅 この日
       ${TASK_STATUS_ICONS[task.status] ? `${TASK_STATUS_ICONS[task.status]} ` : ''}${esc(task.title)}
     </span>`).join('');
   return `<div class="plan-day-row"><span class="plan-day-label">${label}</span>${items}</div>`;
-}
-
-// 指定した間隔(時間)おきの時刻ラベル(ガント1日表示用)
-function hourLabels(stepHours = 2) {
-  const count = 24 / stepHours;
-  return Array.from({ length: count }, (_, i) => `<div class="tl-hour">${i * stepHours}時</div>`).join('');
 }
 
 // 指定日に重なる作業記録を、日の範囲に切り詰めた項目にする(計測中は現在時刻まで)
@@ -646,7 +602,8 @@ function afterRenderTimeline(view) {
 
 // 現在時刻の線と計測中のブロックの長さを進める(main.jsの毎秒更新から呼ぶ)
 function tickTimeline(now) {
-  if (ui.tab !== 'timeline' || ui.timelineView !== 'calendar' || timelineDrag) return;
+  const onCalendar = (ui.tab === 'timeline' && ui.timelineView === 'calendar') || (ui.tab === 'gantt' && ui.ganttView === 'day');
+  if (!onCalendar || timelineDrag) return;
   const nowLine = document.querySelector('.tlc-now');
   if (nowLine) {
     const dayStart = fromDateStr(nowLine.parentElement.dataset.day).getTime();

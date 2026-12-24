@@ -563,11 +563,53 @@ document.addEventListener('click', (event) => {
       ui.ganttStart = toDateStr(startOfWeek(new Date()));
       break;
     case 'gantt-day-shift':
+      clearEditing();
       ui.ganttDate = addDays(ui.ganttDate, Number(element.dataset.days));
       break;
     case 'gantt-day-today':
+      clearEditing();
       ui.ganttDate = todayStr();
       break;
+    case 'gantt-view':
+    case 'gantt-days': {
+      // 期間表示/1日表示、期間の日数の切り替え(ブラウザに記憶する)
+      const key = action === 'gantt-view' ? 'ganttView' : 'ganttDays';
+      const value = action === 'gantt-view' ? element.dataset.value : Number(element.dataset.value);
+      if (!GANTT_PREF_VALUES[key].includes(value)) return;
+      clearEditing();
+      ui[key] = value;
+      saveGanttPrefs();
+      break;
+    }
+    case 'gantt-toggle-group': {
+      const key = element.dataset.key || '';
+      ui.ganttCollapsed = ui.ganttCollapsed.includes(key)
+        ? ui.ganttCollapsed.filter((item) => item !== key)
+        : [...ui.ganttCollapsed, key];
+      saveGanttPrefs();
+      break;
+    }
+    case 'gantt-toggle-unplanned':
+      ui.ganttShowUnplanned = !ui.ganttShowUnplanned;
+      saveGanttPrefs();
+      break;
+    case 'gantt-plan-edit':
+      // ブロックをドラッグし終えた直後のクリックは、編集を開く操作ではない
+      if (Date.now() < suppressEntryClickUntil) return;
+      clearEditing();
+      ui.ganttEditing = id;
+      renderAll();
+      focusTimelineField('.tlc-popover input[name="start"]');
+      return;
+    case 'gantt-plan-allday': {
+      // 時刻を外して終日の予定にする
+      const task = taskById(id);
+      if (!task) return;
+      changeTaskPlan(task, { plannedStartTime: null, plannedEndTime: null });
+      clearEditing();
+      save();
+      break;
+    }
     case 'quick-range': {
       const dates = quickRangeDates(element.dataset.range);
       if (!dates) return;
@@ -681,11 +723,15 @@ document.addEventListener('change', (event) => {
     case 'tl-date':
       if (element.value) ui.timelineDate = element.value;
       break;
-    case 'gantt-days':
-      ui.ganttDays = Number(element.value);
+    case 'gantt-jump':
+      // 選んだ日を含む週から表示する
+      if (HASH_DATE_RE.test(element.value || '')) ui.ganttStart = toDateStr(startOfWeek(fromDateStr(element.value)));
       break;
     case 'gantt-date':
-      if (element.value) ui.ganttDate = element.value;
+      if (HASH_DATE_RE.test(element.value || '')) {
+        clearEditing();
+        ui.ganttDate = element.value;
+      }
       break;
     case 'agg-from':
       if (element.value) {
@@ -912,6 +958,30 @@ document.addEventListener('submit', (event) => {
       clearEditing();
       break;
     }
+    case 'gantt-save-plan':
+    case 'gantt-add-plan': {
+      // ガント1日表示: 予定の時刻の変更・空き時間への予定の追加(一覧にない名前なら新しいタスクを作る)
+      const dateStr = String(formData.get('date') || '');
+      const startTime = String(formData.get('start') || '');
+      const endTime = String(formData.get('end') || '');
+      if (!HASH_DATE_RE.test(dateStr) || !ENTRY_TIME_RE.test(startTime) || !ENTRY_TIME_RE.test(endTime)) return;
+      if (endTime <= startTime) {
+        alert('終了時刻は開始時刻より後にしてください');
+        return;
+      }
+      let task;
+      if (form.dataset.actionSubmit === 'gantt-save-plan') {
+        task = taskById(id);
+      } else {
+        const text = trimmedField(formData, 'task');
+        task = findTaskByPick(text) || (text ? createQuickTask(text) : null);
+      }
+      if (!task) return;
+      changeTaskPlan(task, { plannedStart: dateStr, plannedEnd: dateStr, plannedStartTime: startTime, plannedEndTime: endTime });
+      ui.ganttDate = dateStr; // 予定を入れた日を表示する
+      clearEditing();
+      break;
+    }
     case 'save-entry': {
       const entry = entryById(id);
       if (!entry) return;
@@ -1040,17 +1110,32 @@ function startTimelineDrag(event, element) {
     // 記録や編集パネルの上から始まった操作は対象外
     if (event.target.closest('.tlc-block, .tlc-popover')) return;
     // 編集パネルを開いているときに空き時間を押したら、閉じるだけにする
-    if (ui.editingEntry || ui.timelineDraft) {
+    if (ui.editingEntry || ui.timelineDraft || ui.ganttDraft || ui.ganttEditing) {
       clearEditing();
       renderAll();
       return;
     }
   }
-  const entry = kind === 'create' ? null : entryById(element.dataset.id);
-  if (kind !== 'create' && !entry) return;
+  // ガントの1日表示では、作業記録の代わりにタスクの予定(1日に収まるもの)の時刻を動かす
+  const planMode = column.dataset.plan === '1';
+  const dayStart = fromDateStr(column.dataset.day).getTime();
+  let target = null;
+  if (kind !== 'create') {
+    if (planMode) {
+      const task = taskById(element.dataset.id);
+      if (!task || !isGanttPlanMovable(task, column.dataset.day)) return;
+      const start = timeToTimestamp(dayStart, task.plannedStartTime);
+      const end = task.plannedEndTime ? timeToTimestamp(dayStart, task.plannedEndTime) : dayStart + MS_PER_DAY;
+      target = { id: task.id, start, end: end > start ? end : dayStart + MS_PER_DAY };
+    } else {
+      target = entryById(element.dataset.id);
+    }
+    if (!target) return;
+  }
   event.preventDefault();
   timelineDrag = {
     kind,
+    planMode,
     element,
     column,
     block: kind === 'create' ? null : element.closest('.tlc-block'),
@@ -1058,12 +1143,12 @@ function startTimelineDrag(event, element) {
     startX: event.clientX,
     startY: event.clientY,
     started: false,
-    dayStart: fromDateStr(column.dataset.day).getTime(),
+    dayStart,
     anchorMin: calendarMinuteAt(column, event.clientY),
     minuteHeight: column.getBoundingClientRect().height / MINUTES_PER_DAY,
-    entryId: entry ? entry.id : null,
-    origStart: entry ? entry.start : null,
-    origEnd: entry ? entry.end : null,
+    entryId: target ? target.id : null,
+    origStart: target ? target.start : null,
+    origEnd: target ? target.end : null,
     result: null,
   };
   element.setPointerCapture(event.pointerId);
@@ -1090,8 +1175,13 @@ function timelineDragResult(drag, event) {
     }) || drag.column;
     const dayDelta = Math.round((fromDateStr(column.dataset.day).getTime() - drag.dayStart) / MS_PER_DAY);
     const deltaMs = ((event.clientY - drag.startY) / drag.minuteHeight) * MS_PER_MINUTE;
-    const start = roundToStep(drag.origStart + dayDelta * MS_PER_DAY + deltaMs, snapMs);
-    return { column, start, end: start + (drag.origEnd - drag.origStart) };
+    let start = roundToStep(drag.origStart + dayDelta * MS_PER_DAY + deltaMs, snapMs);
+    const duration = drag.origEnd - drag.origStart;
+    if (drag.planMode) {
+      // 予定はその日の中に収める
+      start = Math.max(drag.dayStart, Math.min(drag.dayStart + MS_PER_DAY - duration, start));
+    }
+    return { column, start, end: start + duration };
   }
   const pointed = minuteMs(calendarMinuteAt(drag.column, event.clientY));
   if (drag.kind === 'resize-end') {
@@ -1151,13 +1241,28 @@ function finishTimelineDrag(event, commit) {
       range = { start, end: start + TIMELINE_CLICK_MIN * MS_PER_MINUTE };
     }
     clearEditing();
-    ui.timelineDraft = { start: range.start, end: range.end };
+    if (drag.planMode) ui.ganttDraft = { start: range.start, end: range.end };
+    else ui.timelineDraft = { start: range.start, end: range.end };
     renderAll();
     focusTimelineField('.tlc-popover .tt-what');
     return;
   }
   if (!drag.started) return; // 動かさずに離したら、クリック(編集を開く)として処理される
   suppressEntryClickUntil = Date.now() + 100;
+  if (drag.planMode) {
+    const task = taskById(drag.entryId);
+    const result = drag.result;
+    if (commit && task && result) {
+      const minuteOf = (timestamp) => Math.round((timestamp - drag.dayStart) / MS_PER_MINUTE);
+      changeTaskPlan(task, {
+        plannedStartTime: minutesToTime(minuteOf(result.start)),
+        plannedEndTime: minuteOf(result.end) >= MINUTES_PER_DAY ? '23:59' : minutesToTime(minuteOf(result.end)),
+      });
+      save();
+    }
+    renderAll();
+    return;
+  }
   const entry = entryById(drag.entryId);
   const result = drag.result;
   // 計測中かどうかがドラッグ中に変わっていたら(他の画面で停止したなど)反映しない
@@ -1206,27 +1311,7 @@ document.addEventListener('pointerdown', (event) => {
     element.setPointerCapture(event.pointerId);
     return;
   }
-  const task = taskById(element.dataset.id);
-  if (!task || !task.plannedStart || !task.plannedEnd) return;
-  event.preventDefault();
-  const timeline = element.closest('.timeline');
-  // 時間軸が取れない場合(非表示など)は、1日の高さを960pxとして換算する
-  const timelineHeight = timeline ? timeline.getBoundingClientRect().height : 960;
-  ganttDrag = {
-    element,
-    action: element.dataset.actionPointer,
-    pointerId: event.pointerId,
-    startY: event.clientY,
-    startX: event.clientX,
-    dayWidth: Number(element.dataset.dayWidth),
-    taskId: task.id,
-    day: element.dataset.day || null,
-    startMin: Number(element.dataset.startMin),
-    endMin: Number(element.dataset.endMin),
-    minuteHeight: timelineHeight / MINUTES_PER_DAY,
-  };
-  element.classList.add('dragging');
-  element.setPointerCapture(event.pointerId);
+  if (element.dataset.actionPointer.startsWith('gantt-')) startGanttDrag(event, element);
 });
 
 document.addEventListener('pointermove', (event) => {
@@ -1280,48 +1365,123 @@ document.addEventListener('pointermove', (event) => {
     }
     return;
   }
-  if (!ganttDrag || event.pointerId !== ganttDrag.pointerId) return;
-  if (ganttDrag.action === 'gantt-day-drag') {
-    const deltaMin = roundToStep((event.clientY - ganttDrag.startY) / ganttDrag.minuteHeight, 5);
-    ganttDrag.element.style.transform = `translateY(${deltaMin * ganttDrag.minuteHeight}px)`;
-  } else {
-    const deltaDays = Math.round((event.clientX - ganttDrag.startX) / ganttDrag.dayWidth);
-    ganttDrag.element.style.transform = `translateX(${deltaDays * ganttDrag.dayWidth}px)`;
-  }
+  if (ganttDrag && event.pointerId === ganttDrag.pointerId) updateGanttDrag(event);
 });
 
-// ガントのドラッグを終える。commitがtrueなら移動量に応じて予定を更新する
+/* ----- ガント(期間表示)のドラッグ ----- */
+
+// 表示期間の始まりからの日数
+function ganttWindowIndex(drag, dateStr) {
+  return Math.round((fromDateStr(dateStr).getTime() - fromDateStr(drag.windowStart).getTime()) / MS_PER_DAY);
+}
+
+// ポインターの横位置 → 表示期間の何日目か(0〜days-1に収める)
+function ganttDayIndexAt(drag, clientX) {
+  return Math.max(0, Math.min(drag.days - 1, Math.floor((clientX - drag.areaLeft) / drag.dayWidth)));
+}
+
+// 横棒(移動)・両端のつまみ(開始日・終了日の変更)・予定のないタスクの帯(予定を入れる)のドラッグを始める
+function startGanttDrag(event, element) {
+  const kind = element.dataset.actionPointer.slice('gantt-'.length); // move | resize-start | resize-end | create
+  const grid = element.closest('.gantt-grid');
+  const task = taskById(element.dataset.id);
+  if (!grid || !task) return;
+  if (kind !== 'create' && !(task.plannedStart && task.plannedEnd)) return;
+  event.preventDefault();
+  const rect = grid.getBoundingClientRect();
+  const corner = typeof grid.querySelector === 'function' ? grid.querySelector('.gantt-corner') : null;
+  const labelWidth = corner ? corner.getBoundingClientRect().width : 0;
+  const days = Number(grid.dataset.days);
+  ganttDrag = {
+    kind,
+    element,
+    grid,
+    bar: kind === 'create' ? null : element.closest('.gantt-bar'),
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    started: false,
+    taskId: task.id,
+    days,
+    dayWidth: (rect.width - labelWidth) / days,
+    areaLeft: rect.left + labelWidth,
+    windowStart: grid.dataset.start,
+    origStart: task.plannedStart,
+    origEnd: task.plannedEnd,
+    row: element.style.gridRow,
+    anchorIdx: 0,
+  };
+  if (kind === 'create') ganttDrag.anchorIdx = ganttDayIndexAt(ganttDrag, event.clientX);
+  element.setPointerCapture(event.pointerId);
+}
+
+// ドラッグ中の位置から、新しい予定の開始日・終了日を求める
+function ganttDragResult(drag, event) {
+  const delta = Math.round((event.clientX - drag.startX) / drag.dayWidth);
+  switch (drag.kind) {
+    case 'move':
+      return { start: addDays(drag.origStart, delta), end: addDays(drag.origEnd, delta) };
+    case 'resize-start': {
+      const start = addDays(drag.origStart, delta);
+      return { start: start > drag.origEnd ? drag.origEnd : start, end: drag.origEnd };
+    }
+    case 'resize-end': {
+      const end = addDays(drag.origEnd, delta);
+      return { start: drag.origStart, end: end < drag.origStart ? drag.origStart : end };
+    }
+    default: {
+      const current = ganttDayIndexAt(drag, event.clientX);
+      return {
+        start: addDays(drag.windowStart, Math.min(drag.anchorIdx, current)),
+        end: addDays(drag.windowStart, Math.max(drag.anchorIdx, current)),
+      };
+    }
+  }
+}
+
+function updateGanttDrag(event) {
+  const drag = ganttDrag;
+  if (!drag.started) {
+    // 4px未満の移動はクリック扱いにする
+    if (Math.abs(event.clientX - drag.startX) <= 4) return;
+    drag.started = true;
+    if (drag.kind === 'create') {
+      drag.bar = document.createElement('div');
+      drag.bar.className = 'gantt-bar gantt-bar-draft';
+      drag.bar.style.gridRow = drag.row;
+      drag.bar.innerHTML = '<span class="gantt-bar-dates"></span>';
+      drag.grid.appendChild(drag.bar);
+    }
+    drag.bar.classList.add('dragging');
+  }
+  // ドラッグ中は再描画せず、横棒の位置と日付の表示だけを動かす
+  const result = ganttDragResult(drag, event);
+  const clamp = (index) => Math.max(0, Math.min(drag.days - 1, index));
+  drag.bar.style.gridColumn = `${clamp(ganttWindowIndex(drag, result.start)) + 2} / ${clamp(ganttWindowIndex(drag, result.end)) + 3}`;
+  const dates = drag.bar.querySelector('.gantt-bar-dates');
+  if (dates) {
+    dates.textContent = result.start === result.end
+      ? fmtShortDate(result.start)
+      : `${fmtShortDate(result.start)}–${fmtShortDate(result.end)}`;
+  }
+}
+
+// ガントのドラッグを終える。commitがtrueなら予定を更新する(帯をクリックしただけなら、その日1日の予定にする)
 function finishGanttDrag(event, commit) {
   if (!ganttDrag || event.pointerId !== ganttDrag.pointerId) return;
   const drag = ganttDrag;
   ganttDrag = null;
-  drag.element.classList.remove('dragging');
-  drag.element.style.transform = '';
   if (drag.element.hasPointerCapture(drag.pointerId)) drag.element.releasePointerCapture(drag.pointerId);
-  if (!commit) return;
+  if (!drag.started && drag.kind !== 'create') return;
   const task = taskById(drag.taskId);
-  if (!task) return;
-  if (drag.action === 'gantt-day-drag') {
-    const deltaMin = roundToStep((event.clientY - drag.startY) / drag.minuteHeight, 5);
-    if (!deltaMin) return;
-    const duration = drag.endMin - drag.startMin;
-    const newStart = Math.max(0, Math.min(MINUTES_PER_DAY - duration, drag.startMin + deltaMin));
-    const newEnd = newStart + duration;
-    lastGanttDragUndo = snapshotPlan(task);
-    lastEntryDragUndo = null;
-    task.plannedStartTime = minutesToTime(newStart);
-    task.plannedEndTime = newEnd >= MINUTES_PER_DAY ? '23:59' : minutesToTime(newEnd);
-    save();
-    renderAll();
-    return;
+  let result = commit && drag.started ? ganttDragResult(drag, event) : null;
+  if (commit && !drag.started && drag.kind === 'create') {
+    const day = addDays(drag.windowStart, drag.anchorIdx);
+    result = { start: day, end: day };
   }
-  const deltaDays = Math.round((event.clientX - drag.startX) / drag.dayWidth);
-  if (!deltaDays) return;
-  lastGanttDragUndo = snapshotPlan(task);
-  lastEntryDragUndo = null;
-  task.plannedStart = addDays(task.plannedStart, deltaDays);
-  task.plannedEnd = addDays(task.plannedEnd, deltaDays);
-  save();
+  if (task && result && (result.start !== drag.origStart || result.end !== drag.origEnd)) {
+    changeTaskPlan(task, { plannedStart: result.start, plannedEnd: result.end });
+    save();
+  }
   renderAll();
 }
 
@@ -1453,7 +1613,8 @@ document.addEventListener('keydown', (event) => {
       disarmTaskDelete();
       return;
     }
-    if (ui.editingTask || ui.editingEntry || ui.editingClient || ui.editingProject || ui.editingCategory || ui.timelineDraft) {
+    if (ui.editingTask || ui.editingEntry || ui.editingClient || ui.editingProject || ui.editingCategory || ui.timelineDraft ||
+      ui.ganttDraft || ui.ganttEditing) {
       clearEditing();
       renderAll();
     }

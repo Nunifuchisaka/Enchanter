@@ -437,23 +437,56 @@ test('todo chips escape planned times instead of inserting them as markup', () =
   assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
 });
 
-test('gantt shows the 4-week view above the 1-day view', () => {
-  const { run } = client();
-  run(`data.tasks = [{id:'g', title:'Gantt task', status:'todo', plannedStart:'2099-01-10', plannedEnd:'2099-01-12'}];
-    ui.ganttStart = '2099-01-05'; ui.ganttDays = 28; ui.ganttDate = '2099-01-10';`);
+function ganttClient() {
+  const harness = timelineClient();
+  harness.run(`data.projects.push({id:'q', name:'動画', color:'#e05a9b', clientId:null});
+    data.tasks = [
+      {id:'a', title:'デザイン', status:'in_progress', projectId:'p', createdAt:1, plannedStart:'2026-12-21', plannedEnd:'2026-12-24'},
+      {id:'b', title:'メール <b>返信</b>', status:'todo', createdAt:2, plannedStart:'2026-12-23', plannedEnd:'2026-12-23', plannedStartTime:'09:00', plannedEndTime:'10:00'},
+      {id:'c', title:'終わった件', status:'done', projectId:'q', createdAt:3, plannedStart:'2026-12-14', plannedEnd:'2026-12-22'},
+      {id:'d', title:'予定なし', status:'todo', projectId:'q', createdAt:4},
+      {id:'e', title:'来月の件', status:'todo', projectId:'q', createdAt:5, plannedStart:'2027-03-01', plannedEnd:'2027-03-02'}
+    ];
+    ui.tab = 'gantt'; ui.ganttView = 'range'; ui.ganttStart = '2026-12-21'; ui.ganttDays = 14; ui.ganttDate = '2026-12-23';
+    ui.ganttCollapsed = []; ui.ganttShowUnplanned = false;`);
+  return harness;
+}
+
+test('gantt range view groups planned tasks by project and draws named bars with resize handles', () => {
+  const { run } = ganttClient();
   const html = run('renderGantt()');
-  assert.ok(html.indexOf('gantt-wrap') > -1);
-  assert.ok(html.indexOf('gantt-wrap') < html.indexOf('🕐 1日'));
+  // プロジェクト名順(Web → 動画)、プロジェクトなしは最後。期間外のタスクは出ない
+  assert.ok(html.indexOf('data-key="p"') < html.indexOf('data-key="q"'));
+  assert.ok(html.indexOf('data-key="q"') < html.indexOf(`data-key="${run('GANTT_NO_PROJECT_KEY')}"`));
+  assert.ok(!html.includes('来月の件'));
+  // 横棒にはタスク名と日付が入り、両端のつまみが付く。期間の前から始まる棒は左端を切り、つまみを出さない
+  assert.match(html, /<span class="gantt-bar-title">デザイン<\/span><\/span>\s*<span class="gantt-bar-dates">12\/21–12\/24<\/span>/);
+  assert.ok(html.includes('data-action-pointer="gantt-resize-start" data-id="a"'));
+  assert.ok(html.includes('data-action-pointer="gantt-resize-end" data-id="a"'));
+  assert.ok(html.includes('class="gantt-bar done clip-left"'));
+  assert.ok(!html.includes('data-action-pointer="gantt-resize-start" data-id="c"'));
+  // タスク名はエスケープし、作業中・完了の状態が分かる
+  assert.ok(html.includes('メール &lt;b&gt;返信&lt;/b&gt;'));
+  assert.ok(html.includes('<span class="gantt-icon" aria-hidden="true">▶</span>'));
+  // 予定のないタスクは折りたたんだまとまりに件数だけ出し、開くとドラッグで予定を入れる帯が出る
+  assert.ok(html.includes('data-action="gantt-toggle-unplanned" aria-expanded="false"'));
+  assert.ok(!html.includes('data-action-pointer="gantt-create"'));
+  run('ui.ganttShowUnplanned = true;');
+  assert.ok(run('renderGantt()').includes('data-action-pointer="gantt-create" data-id="d"'));
+  // 折りたたんだプロジェクトはタスクの行を出さない
+  run("ui.ganttCollapsed = ['p'];");
+  const collapsed = run('renderGantt()');
+  assert.ok(collapsed.includes('data-key="p" aria-expanded="false"'));
+  assert.ok(!collapsed.includes('data-id="a"'));
 });
 
-test('gantt week view shows the month above the day headings', () => {
-  const { run } = client();
-  run(`data.tasks = [{id:'g', title:'Gantt task', status:'todo', plannedStart:'2099-01-30', plannedEnd:'2099-02-02'}];
-    ui.ganttStart = '2099-01-29'; ui.ganttDays = 7;`);
-  const html = run('renderGanttWeek()');
+test('gantt range view shows the month above the day headings', () => {
+  const { run } = ganttClient();
+  run("ui.ganttStart = '2099-01-29'; ui.ganttDays = 7;");
+  const html = run('renderGantt()');
   assert.ok(html.includes('<span>2099年1月</span>'));
   assert.ok(html.includes('<span>2月</span>'));
-  assert.ok(html.indexOf('2099年1月') < html.indexOf('gantt-day-v'));
+  assert.ok(html.indexOf('2099年1月') < html.indexOf('class="gantt-day'));
 });
 
 test('gantt rows offer the same start and stop timer buttons as the todo tab', () => {
@@ -464,12 +497,125 @@ test('gantt rows offer the same start and stop timer buttons as the todo tab', (
     {id:'fin', title:'Finished task', status:'done', plannedStart:'2099-01-10', plannedEnd:'2099-01-10'}
   ];
     data.entries = [{id:'e1', taskId:'busy', start: Date.now() - 60000, end: null}];
-    ui.ganttStart = '2099-01-05'; ui.ganttDays = 28;`);
-  const html = run('renderGanttWeek()');
+    ui.ganttView = 'range'; ui.ganttStart = '2099-01-05'; ui.ganttDays = 28;`);
+  const html = run('renderGantt()');
   assert.ok(html.includes('<button class="timer-btn start" data-action="start-timer" data-id="idle">'));
   assert.ok(html.includes('<button class="timer-btn stop" data-action="stop-timer" data-id="e1">'));
   assert.ok(!html.includes('data-action="start-timer" data-id="fin"'));
   assert.ok(!html.includes('data-action="start-timer" data-id="busy"'));
+});
+
+test('gantt view switches are validated, remembered and kept in the URL hash', () => {
+  const { run, click, listeners } = ganttClient();
+  click({ action: 'gantt-view', value: 'day' });
+  assert.equal(run('ui.ganttView'), 'day');
+  click({ action: 'gantt-view', value: '"><script>' });
+  assert.equal(run('ui.ganttView'), 'day');
+  assert.ok(run('buildHash()').includes('view=day'));
+  click({ action: 'gantt-view', value: 'range' });
+  click({ action: 'gantt-days', value: '56' });
+  assert.equal(run('ui.ganttDays'), 56);
+  click({ action: 'gantt-days', value: '30' });
+  assert.equal(run('ui.ganttDays'), 56);
+  click({ action: 'gantt-toggle-group', key: 'q' });
+  assert.deepEqual(JSON.parse(run('JSON.stringify(ui.ganttCollapsed)')), ['q']);
+  click({ action: 'gantt-toggle-group', key: 'q' });
+  assert.deepEqual(JSON.parse(run('JSON.stringify(ui.ganttCollapsed)')), []);
+  // 日付を選ぶと、その日を含む週から表示する
+  listeners.change({ target: { closest: () => ({ dataset: { actionChange: 'gantt-jump' }, value: '2027-01-14' }) } });
+  assert.equal(run('ui.ganttStart'), '2027-01-11');
+});
+
+test('gantt bars move, resize and get a plan by dragging, and Ctrl+Z undoes the last change', () => {
+  const { run, listeners } = ganttClient();
+  run('ui.ganttShowUnplanned = true;');
+  // 見出し列260px + 14日 × 100px
+  const grid = { dataset: { days: '14', start: '2026-12-21' }, getBoundingClientRect: () => ({ left: 0, width: 260 + 1400 }), appendChild() {},
+    querySelector: () => ({ getBoundingClientRect: () => ({ width: 260 }) }) };
+  const bar = { classList: { add() {}, remove() {} }, style: {}, querySelector: () => null };
+  const pointer = (element, clientX) => ({
+    target: { closest: (selector) => (selector === '[data-action-pointer]' ? element : null) },
+    button: 0, pointerId: 1, clientX, clientY: 0, preventDefault() {},
+  });
+  const handle = (actionPointer, id) => ({ dataset: { actionPointer, id }, style: { gridRow: '4' },
+    closest: (selector) => (selector === '.gantt-grid' ? grid : bar), setPointerCapture() {}, hasPointerCapture: () => false });
+  // 棒を2日分右へ動かす
+  listeners.pointerdown(pointer(handle('gantt-move', 'a'), 500));
+  listeners.pointermove({ pointerId: 1, clientX: 700, clientY: 0 });
+  assert.equal(bar.style.gridColumn, '4 / 8');
+  listeners.pointerup({ pointerId: 1, clientX: 700, clientY: 0 });
+  assert.equal(run("taskById('a').plannedStart + '|' + taskById('a').plannedEnd"), '2026-12-23|2026-12-26');
+  // 右端のつまみで終了日を1日延ばす。開始日より前へは縮まない
+  listeners.pointerdown(pointer(handle('gantt-resize-end', 'a'), 900));
+  listeners.pointermove({ pointerId: 1, clientX: 1000, clientY: 0 });
+  listeners.pointerup({ pointerId: 1, clientX: 1000, clientY: 0 });
+  assert.equal(run("taskById('a').plannedEnd"), '2026-12-27');
+  listeners.pointerdown(pointer(handle('gantt-resize-start', 'b'), 500));
+  listeners.pointermove({ pointerId: 1, clientX: 900, clientY: 0 });
+  listeners.pointerup({ pointerId: 1, clientX: 900, clientY: 0 });
+  assert.equal(run("taskById('b').plannedStart + '|' + taskById('b').plannedEnd"), '2026-12-23|2026-12-23');
+  // Ctrl+Zで直前の変更(終了日の延長)を戻す
+  run("lastGanttDragUndo = snapshotPlan(taskById('a')); taskById('a').plannedEnd = '2026-12-28';");
+  listeners.keydown({ key: 'z', ctrlKey: true, target: { matches: () => false }, preventDefault() {} });
+  assert.equal(run("taskById('a').plannedEnd"), '2026-12-27');
+  // 予定のないタスクの帯: 12/22〜12/24をドラッグ、クリックだけなら1日
+  const track = { dataset: { actionPointer: 'gantt-create', id: 'd' }, style: { gridRow: '9' },
+    closest: (selector) => (selector === '.gantt-grid' ? grid : null), setPointerCapture() {}, hasPointerCapture: () => false };
+  run("document.createElement = () => ({ classList: { add() {} }, style: {}, querySelector: () => null, remove() {} });");
+  listeners.pointerdown(pointer(track, 260 + 150));
+  listeners.pointermove({ pointerId: 1, clientX: 260 + 350, clientY: 0 });
+  listeners.pointerup({ pointerId: 1, clientX: 260 + 350, clientY: 0 });
+  assert.equal(run("taskById('d').plannedStart + '|' + taskById('d').plannedEnd"), '2026-12-22|2026-12-24');
+  run("taskById('d').plannedStart = null; taskById('d').plannedEnd = null;");
+  listeners.pointerdown(pointer(track, 260 + 1350));
+  listeners.pointerup({ pointerId: 1, clientX: 260 + 1350, clientY: 0 });
+  assert.equal(run("taskById('d').plannedStart + '|' + taskById('d').plannedEnd"), '2027-01-03|2027-01-03');
+});
+
+test('gantt day view shows timed plans on the calendar, edits them and adds a plan from an empty slot', () => {
+  const { run, submit, listeners, click } = ganttClient();
+  run("ui.ganttView = 'day';");
+  let html = run('renderGantt()');
+  // 時刻つきの予定はカレンダーのブロック、時刻のない予定は終日の帯に出る
+  assert.ok(html.includes('class="tlc-block gantt-plan'));
+  assert.ok(html.includes('data-action="gantt-plan-edit" data-id="b" data-action-pointer="tlc-move"'));
+  assert.match(html, /<div class="gantt-allday">[\s\S]*デザイン[\s\S]*<div class="tlc /);
+  // ブロックを押すと時刻の編集パネルが開き、保存で予定の時刻が変わる
+  click({ action: 'gantt-plan-edit', id: 'b' });
+  html = run('renderGantt()');
+  assert.ok(html.includes('data-action-submit="gantt-save-plan" data-id="b"'));
+  submit('gantt-save-plan', { date: '2026-12-23', start: '11:00', end: '10:00' }, 'b');
+  assert.equal(run("taskById('b').plannedStartTime"), '09:00');
+  submit('gantt-save-plan', { date: '2026-12-24', start: '11:00', end: '12:30' }, 'b');
+  assert.equal(run("[taskById('b').plannedStart, taskById('b').plannedStartTime, taskById('b').plannedEndTime, ui.ganttDate].join('|')"), '2026-12-24|11:00|12:30|2026-12-24');
+  assert.equal(run('ui.ganttEditing'), null);
+  // 下端のつまみで終了を12:30から13:07へ: 5分刻みで13:05
+  const column = { dataset: { day: '2026-12-24', plan: '1' }, getBoundingClientRect: () => ({ top: 0, height: 1440, left: 0, right: 100 }), appendChild() {} };
+  const block = { classList: { add() {}, remove() {} }, style: {}, parentElement: column, querySelector: () => null };
+  const pointer = (element, clientY) => ({
+    target: { closest: (selector) => (selector === '[data-action-pointer]' ? element : null) },
+    button: 0, pointerId: 1, clientX: 50, clientY, preventDefault() {},
+  });
+  const handle = { dataset: { actionPointer: 'tlc-resize-end', id: 'b' }, closest: (selector) => (selector === '.tlc-col' ? column : block),
+    setPointerCapture() {}, hasPointerCapture: () => false };
+  listeners.pointerdown(pointer(handle, 750));
+  listeners.pointermove({ pointerId: 1, clientX: 50, clientY: 787 });
+  listeners.pointerup({ pointerId: 1, clientX: 50, clientY: 787 });
+  assert.equal(run("taskById('b').plannedEndTime"), '13:05');
+  // 空き時間をクリック: 30分の下書きができ、一覧にない名前なら新しいタスクとして予定を入れる
+  const empty = { dataset: { actionPointer: 'tlc-create' }, closest: () => column, setPointerCapture() {}, hasPointerCapture: () => false };
+  listeners.pointerdown(pointer(empty, 15 * 60 + 5));
+  listeners.pointerup({ pointerId: 1, clientX: 50, clientY: 15 * 60 + 5 });
+  assert.equal(run("ui.ganttDraft.start === at('2026-12-24', 15) && ui.ganttDraft.end === at('2026-12-24', 15.5)"), true);
+  assert.equal(run('ui.timelineDraft'), null);
+  run("ui.ganttDate = '2026-12-24';");
+  assert.ok(run('renderGantt()').includes('data-action-submit="gantt-add-plan"'));
+  submit('gantt-add-plan', { task: '打ち合わせ', date: '2026-12-24', start: '15:00', end: '15:30' });
+  assert.equal(run("data.tasks.filter((task) => task.title === '打ち合わせ').map((task) => [task.plannedStart, task.plannedEnd, task.plannedStartTime, task.plannedEndTime].join('|')).join()"), '2026-12-24|2026-12-24|15:00|15:30');
+  assert.equal(run('ui.ganttDraft'), null);
+  // 「終日にする」で時刻を外す
+  click({ action: 'gantt-plan-allday', id: 'b' });
+  assert.equal(run("String(taskById('b').plannedStartTime) + '|' + String(taskById('b').plannedEndTime)"), 'null|null');
 });
 
 function celebrationClient() {
