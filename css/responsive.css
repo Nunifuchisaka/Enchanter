@@ -52,6 +52,21 @@
 }
 
 @media (max-width: 720px) {
+  /* ガント: 見出し列を細くし、計測ボタンと期間の補足を省く */
+  .gantt-grid {
+    --gantt-label: 150px;
+  }
+
+  .gantt-task-label {
+    padding: 0 6px 0 8px;
+    gap: 6px;
+  }
+
+  .gantt-task-label .timer-btn.start,
+  .gantt-group-count {
+    display: none;
+  }
+
   :root {
     --control-height: 44px;
   }
@@ -220,19 +235,6 @@
   .edit-form > input[type="text"],
   .edit-form > textarea {
     flex-basis: 100%;
-  }
-
-  .tl-header {
-    gap: 6px;
-  }
-
-  .tl-date-label {
-    flex-basis: 100%;
-    font-size: 17px;
-  }
-
-  .timeline-wrap {
-    max-height: 68vh;
   }
 
   /* タイムライン: 手入力のときは入力欄を1行目いっぱいにして、日付と時刻を次の行へ送る */

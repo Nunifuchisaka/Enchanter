@@ -8,7 +8,7 @@
 // 永続化されるデータ(data/enchanter-data.json と同じ形)
 let data = { clients: [], categories: [], projects: [], tasks: [], entries: [], filters: [], todoLayout: null };
 
-/* ----- タイムラインの表示設定 ----- */
+/* ----- タイムライン・ガントの表示設定(ブラウザに記憶する) ----- */
 
 const TIMELINE_PREFS_KEY = 'enchanter.timeline';
 const TIMELINE_PREF_VALUES = {
@@ -18,29 +18,61 @@ const TIMELINE_PREF_VALUES = {
   timelineMode: ['timer', 'manual'],
 };
 
-// 記憶した表示設定を読む。未設定・不正な値は各項目の先頭(既定)にする
-function loadTimelinePrefs() {
-  let saved = {};
+const GANTT_PREFS_KEY = 'enchanter.gantt';
+const GANTT_PREF_VALUES = {
+  ganttView: ['range', 'day'],
+  ganttDays: [28, 7, 14, 56],
+  ganttShowUnplanned: [false, true],
+};
+
+function readStoredPrefs(storageKey) {
   try {
-    saved = JSON.parse(localStorage.getItem(TIMELINE_PREFS_KEY) || '{}') || {};
+    return JSON.parse(localStorage.getItem(storageKey) || '{}') || {};
   } catch {
     // 読めなくても(プライベートモードなど)既定の表示で動く
+    return {};
   }
+}
+
+// 記憶した表示設定を読む。未設定・不正な値は各項目の先頭(既定)にする
+function loadViewPrefs(storageKey, allowed) {
+  const saved = readStoredPrefs(storageKey);
   const prefs = {};
-  for (const [key, values] of Object.entries(TIMELINE_PREF_VALUES)) {
+  for (const [key, values] of Object.entries(allowed)) {
     prefs[key] = values.includes(saved[key]) ? saved[key] : values[0];
   }
   return prefs;
 }
 
-function saveTimelinePrefs() {
-  const prefs = {};
-  for (const key of Object.keys(TIMELINE_PREF_VALUES)) prefs[key] = ui[key];
+function saveViewPrefs(storageKey, allowed, extra = {}) {
+  const prefs = { ...extra };
+  for (const key of Object.keys(allowed)) prefs[key] = ui[key];
   try {
-    localStorage.setItem(TIMELINE_PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(storageKey, JSON.stringify(prefs));
   } catch {
     // 記憶できなくても表示の切り替え自体はそのまま動く
   }
+}
+
+function loadTimelinePrefs() {
+  return loadViewPrefs(TIMELINE_PREFS_KEY, TIMELINE_PREF_VALUES);
+}
+
+function saveTimelinePrefs() {
+  saveViewPrefs(TIMELINE_PREFS_KEY, TIMELINE_PREF_VALUES);
+}
+
+// ガントの表示設定。折りたたんだプロジェクトのまとまり(ganttCollapsed)も一緒に記憶する
+function loadGanttPrefs() {
+  const saved = readStoredPrefs(GANTT_PREFS_KEY);
+  const collapsed = Array.isArray(saved.ganttCollapsed)
+    ? saved.ganttCollapsed.filter((key) => typeof key === 'string').slice(0, 200)
+    : [];
+  return { ...loadViewPrefs(GANTT_PREFS_KEY, GANTT_PREF_VALUES), ganttCollapsed: collapsed };
+}
+
+function saveGanttPrefs() {
+  saveViewPrefs(GANTT_PREFS_KEY, GANTT_PREF_VALUES, { ganttCollapsed: ui.ganttCollapsed });
 }
 
 // 表示状態。永続化しない。タブごとの日付・絞り込みはURLハッシュと相互に反映する
@@ -54,8 +86,13 @@ const ui = {
   // リスト表示で開いている「同じタスクのまとまり」のキー("日付|タスクid")
   timelineExpanded: [],
   ganttStart: toDateStr(startOfWeek(new Date())),
-  ganttDays: 28,
   ganttDate: todayStr(),
+  // ガントの表示設定(range | day、期間の日数、予定のないタスクを出すか、折りたたんだまとまり)。ブラウザに記憶する(loadGanttPrefs)
+  ...loadGanttPrefs(),
+  // ガント1日表示で、空き時間をドラッグ・クリックして作った保存前の予定 { start, end }
+  ganttDraft: null,
+  // ガント1日表示で、時刻を編集しているタスクのid
+  ganttEditing: null,
   reportFrom: toDateStr(startOfWeek(new Date())),
   reportTo: todayStr(),
   todoSearch: '',
@@ -122,6 +159,8 @@ function clearEditing() {
   ui.editingTask = null;
   ui.editingEntry = null;
   ui.timelineDraft = null;
+  ui.ganttDraft = null;
+  ui.ganttEditing = null;
   ui.editingClient = null;
   ui.editingProject = null;
   ui.editingCategory = null;
@@ -228,7 +267,7 @@ function isUserBusy() {
   );
   return Boolean(
     ui.editingTask || ui.editingEntry || ui.editingClient || ui.editingProject || ui.editingCategory ||
-    ui.timelineDraft || kanbanDrag || ganttDrag || todoGroupDrag || timelineDrag || typing
+    ui.timelineDraft || ui.ganttDraft || ui.ganttEditing || kanbanDrag || ganttDrag || todoGroupDrag || timelineDrag || typing
   );
 }
 

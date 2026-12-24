@@ -65,7 +65,7 @@ function renderAll() {
   view.classList.toggle('view-kanban', ui.tab === 'kanban');
   const renderTab = TAB_RENDERERS[ui.tab] || renderManage;
   view.innerHTML = renderTab();
-  if (ui.tab === 'timeline') afterRenderTimeline(view);
+  if (ui.tab === 'timeline' || (ui.tab === 'gantt' && ui.ganttView === 'day')) afterRenderTimeline(view);
 
   view.querySelectorAll('details[data-details-key]').forEach((detail) => {
     if (detailStates.has(detail.dataset.detailsKey)) {

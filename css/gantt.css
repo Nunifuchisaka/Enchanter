@@ -1,232 +1,757 @@
-/* Enchanter: ガントタブ */
+/* Enchanter: ガントタブ(期間表示の横棒と、1日表示のカレンダー)。ツールバーとカレンダーはタイムラインの部品を使う */
 
-/* ---------- gantt ---------- */
+.plan-task.in-progress {
+  color: var(--warning);
+}
+
+/* ---------- 期間表示 ---------- */
 
 .gantt-wrap {
   overflow: auto;
-  max-height: 70vh;
-  padding-bottom: 4px;
+  max-height: max(420px, calc(100vh - 260px));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  scrollbar-color: var(--border-strong) transparent;
 }
 
-.gantt-board {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-}
-
-.gantt-board .card {
-  min-width: 0;
-}
-
-.gantt-v {
+.gantt-grid {
+  --gantt-label: 260px;
   display: grid;
   position: relative;
-  width: max-content;
   min-width: 100%;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  width: max-content;
 }
 
-.gantt-grid-row {
-  grid-row: 1 / -1;
+/* 日付ごとの縦の帯(土日・今日の色分け) */
+.gantt-col-bg {
+  grid-row: 3 / -1;
   border-left: 1px solid var(--border);
-  z-index: 0;
 }
 
-.gantt-grid-row.weekend {
+.gantt-col-bg.weekend {
   background: var(--gantt-weekend);
 }
 
-.gantt-grid-row.today {
-  background: var(--accent-soft);
+.gantt-col-bg.today {
+  background: var(--accent-softer);
 }
 
-.gantt-month-v {
-  grid-row: 1;
+/* 見出し(月・日付)。縦にスクロールしても上に残す */
+.gantt-month,
+.gantt-day,
+.gantt-corner-top,
+.gantt-corner {
   position: sticky;
+  background: var(--surface);
+}
+
+.gantt-month {
+  grid-row: 1;
   top: 0;
-  z-index: 4;
+  z-index: 6;
   display: flex;
   align-items: center;
-  padding: 0 8px;
-  font-size: 13px;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  padding: 0 10px;
   border-left: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: clip; /* hiddenだとスクロール領域になり、中の月の名前が左に残らない */
 }
 
-.gantt-day-v {
-  grid-row: 2;
+/* 月の名前は横にスクロールしても見える位置に残す */
+.gantt-month span {
   position: sticky;
-  z-index: 4;
+  left: calc(var(--gantt-label) + 10px);
+}
+
+.gantt-day {
+  grid-row: 2;
+  top: 26px;
+  z-index: 6;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  font-size: 13px;
-  line-height: 1;
-  color: var(--text-sub);
-  background: var(--surface);
+  gap: 2px;
+  border-left: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
-.gantt-day-v .wd {
-  font-size: 12px;
-}
-
-.gantt-day-v.weekend {
-  background: linear-gradient(var(--gantt-weekend), var(--gantt-weekend)), var(--surface);
-}
-
-.gantt-day-v.today {
-  color: var(--accent);
+.gantt-day-num {
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 13px;
+  font-size: 15px;
   font-weight: 700;
-  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface);
+}
+
+.gantt-day-wd {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-faint);
+}
+
+.gantt-day.weekend .gantt-day-num,
+.gantt-day.weekend .gantt-day-wd {
+  color: var(--text-faint);
+}
+
+.gantt-day.today .gantt-day-num {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.gantt-day.today .gantt-day-wd {
+  color: var(--accent);
+}
+
+.gantt-compact .gantt-day-num {
+  min-width: 22px;
+  height: 22px;
+  font-size: 12px;
 }
 
 .gantt-corner-top {
   grid-row: 1;
   grid-column: 1;
-  position: sticky;
   top: 0;
   left: 0;
-  z-index: 5;
-  background: var(--surface);
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  z-index: 7;
 }
 
 .gantt-corner {
   grid-row: 2;
   grid-column: 1;
-  position: sticky;
+  top: 26px;
   left: 0;
-  z-index: 5;
+  z-index: 7;
   display: flex;
-  align-items: center;
-  padding: 0 8px;
-  font-size: 13px;
-  color: var(--text-sub);
-  background: var(--surface);
-  border-right: 1px solid var(--border);
+  align-items: flex-end;
+  padding: 0 14px 8px;
   border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
 }
 
-.gantt-col-label {
+/* 左の見出し列(横にスクロールしても左に残す) */
+.gantt-group-label,
+.gantt-task-label,
+.gantt-empty {
   grid-column: 1;
   position: sticky;
   left: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
+  z-index: 5;
+  min-width: 0;
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
   border-right: 1px solid var(--border);
-  z-index: 3;
 }
 
-.gantt-col-name {
+/* プロジェクトのまとまりの見出し */
+.gantt-group-label {
+  --bar-color: var(--text-faint);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 10px;
+  border: none;
+  border-right: 1px solid var(--border);
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gantt-group-label:hover {
+  background: var(--surface-3);
+}
+
+.gantt-caret {
+  display: inline-block;
+  width: 12px;
+  color: var(--text-faint);
+  font-size: 11px;
+  transition: transform var(--transition-fast);
+}
+
+.gantt-group-label.collapsed .gantt-caret {
+  transform: rotate(-90deg);
+}
+
+.gantt-group-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.gantt-col-label .timer-btn {
-  flex-shrink: 0;
-  min-height: 0;
-  height: 24px;
-  padding: 0 8px;
-  font-size: 12px;
-}
-
-.gantt-col-label .chip-dot {
-  display: inline-block;
-  vertical-align: middle;
-  margin-right: 4px;
-}
-
-.gantt-col-label.done {
+.gantt-group-count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface);
   color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 650;
+  text-align: center;
+}
+
+.gantt-group-track {
+  grid-column: 2 / -1;
+  z-index: 1;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+}
+
+/* まとまり全体の期間を示す細い帯 */
+.gantt-group-span {
+  z-index: 2;
+  align-self: center;
+  height: 6px;
+  margin: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--bar-color) 55%, transparent);
+  pointer-events: auto;
+}
+
+.gantt-unplanned-label {
+  color: var(--text-sub);
+}
+
+.gantt-unplanned-track {
+  display: flex;
+  align-items: center;
+}
+
+/* タスクの行 */
+.gantt-task-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.gantt-task-label .status-toggle {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  border-radius: 7px;
+  font-size: 11px;
+}
+
+/* 短い棒の外(右側)に出すタスク名 */
+.gantt-bar-out {
+  z-index: 2;
+  align-self: center;
+  min-width: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.gantt-bar-out.done {
+  color: var(--text-faint);
   text-decoration: line-through;
 }
 
-.gantt-col-label.waiting-review {
-  color: var(--review);
+.gantt-bar.gantt-bar-short {
+  justify-content: center;
+  padding: 0 4px;
+}
+
+.gantt-task-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.gantt-task-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
   font-weight: 600;
 }
 
-.plan-task.in-progress,
-.gantt-col-label.in-progress {
-  color: var(--warning);
+.gantt-task-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
-.gantt-col-project {
-  color: var(--text-sub);
-  font-size: 12px;
+.gantt-task-label.done .gantt-task-title {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+
+.gantt-task-meta .chip-dot {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: 1px;
+}
+
+.gantt-task-label.overdue .gantt-task-meta {
+  color: var(--danger);
 }
 
 .overdue-mark {
   color: var(--danger);
-  text-decoration: none;
 }
 
-.gantt-bar-v {
-  align-self: center;
-  height: 60%;
-  min-width: 4px;
-  margin: 0 3px;
-  border-radius: 4px;
-  box-shadow: var(--shadow);
-  cursor: grab;
+/* 計測ボタンは行にポインターを乗せたときだけ出す(計測中の停止ボタンは常に出す。タッチ操作の画面でも常に出す) */
+.gantt-task-label .timer-btn {
+  flex-shrink: 0;
+  min-height: 0;
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+@media (hover: hover) {
+  .gantt-task-label .timer-btn.start {
+    opacity: 0;
+    transition: opacity var(--transition-fast);
+  }
+
+  .gantt-task-label:hover .timer-btn.start,
+  .gantt-task-label .timer-btn.start:focus-visible {
+    opacity: 1;
+  }
+}
+
+.gantt-track {
+  grid-column: 2 / -1;
+  z-index: 1;
+  border-bottom: 1px solid var(--border);
+}
+
+.gantt-task-label:hover + .gantt-track,
+.gantt-track:hover {
+  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+}
+
+/* 予定のないタスクの帯(ドラッグして予定を入れる) */
+.gantt-track-empty {
+  display: flex;
+  align-items: center;
+  cursor: cell;
+  touch-action: none;
+}
+
+.gantt-track-hint {
+  position: sticky;
+  left: calc(var(--gantt-label) + 12px);
+  padding: 0 12px;
+  color: var(--text-faint);
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+  pointer-events: none;
+}
+
+.gantt-track-empty:hover .gantt-track-hint,
+.gantt-unplanned-track .gantt-track-hint {
+  opacity: 1;
+}
+
+.gantt-empty {
+  grid-column: 1 / -1;
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  border-right: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-sub);
+  font-size: 13px;
+}
+
+.gantt-more {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+/* 横棒 */
+.gantt-bar {
+  --bar-color: var(--text-faint);
+  position: relative;
   z-index: 2;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  margin: 0 3px;
+  padding: 0 10px;
+  overflow: hidden;
+  border-left: 3px solid var(--bar-color);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bar-color) 24%, var(--surface));
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1;
+  cursor: grab;
   touch-action: none;
   user-select: none;
+  transition: background var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.gantt-bar-v:hover {
-  filter: brightness(1.15);
+.gantt-bar:hover {
+  background: color-mix(in srgb, var(--bar-color) 36%, var(--surface));
 }
 
-.gantt-bar-v.dragging {
+.gantt-bar.dragging {
+  z-index: 5;
   cursor: grabbing;
-  opacity: 0.85;
+  box-shadow: var(--shadow);
 }
 
-.gantt-bar-v.done {
-  opacity: 0.4;
+.gantt-bar-text {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
 }
 
-.gantt-bar-v.waiting-review {
-  box-shadow: 0 0 0 2px var(--review);
+.gantt-bar-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
 }
 
-.gantt-bar-v.in-progress {
-  box-shadow: 0 0 0 2px var(--warning);
+.gantt-icon {
+  flex-shrink: 0;
+  font-size: 11px;
 }
 
-.gantt-bar-v.overdue {
-  box-shadow: 0 0 0 2px var(--danger);
+.gantt-bar-dates {
+  flex-shrink: 0;
+  color: var(--text-sub);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.gantt-bar-v.clip-left {
+/* 幅の狭い棒では日付を省く(ドラッグ中は日付だけを出す) */
+@container gantt-bar (max-width: 230px) {
+  .gantt-bar-dates {
+    display: none;
+  }
+}
+
+.gantt-bar {
+  container: gantt-bar / inline-size;
+}
+
+.gantt-bar.dragging .gantt-bar-dates {
+  display: inline;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.gantt-bar.done {
+  border-left-color: color-mix(in srgb, var(--bar-color) 45%, var(--surface));
+  background: color-mix(in srgb, var(--bar-color) 10%, var(--surface));
+  color: var(--text-faint);
+}
+
+.gantt-bar.done .gantt-bar-title {
+  text-decoration: line-through;
+}
+
+.gantt-bar.waiting-review .gantt-icon {
+  color: var(--review);
+}
+
+.gantt-bar.in-progress .gantt-icon {
+  color: var(--warning);
+}
+
+.gantt-bar.overdue {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+.gantt-bar.overdue .gantt-icon {
+  color: var(--danger);
+}
+
+.gantt-bar.running {
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--bar-color) 14%, transparent) 8px 16px);
+}
+
+.gantt-bar.clip-left {
   margin-left: 0;
+  border-left-style: dashed;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
 
-.gantt-bar-v.clip-right {
+.gantt-bar.clip-right {
   margin-right: 0;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
+}
+
+/* ドラッグで予定を入れている途中の枠 */
+.gantt-bar.gantt-bar-draft {
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  pointer-events: none;
+}
+
+/* 両端のつまみ(開始日・終了日の変更) */
+.gantt-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  z-index: 1;
+  cursor: ew-resize;
+}
+
+.gantt-handle::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 3px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--bar-color);
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+
+.gantt-bar:hover .gantt-handle::after,
+.gantt-bar.dragging .gantt-handle::after {
+  opacity: 0.8;
+}
+
+.gantt-handle-start {
+  left: -3px;
+}
+
+.gantt-handle-end {
+  right: 0;
+}
+
+/* 現在時刻の線 */
+.gantt-now {
+  grid-row: 2 / -1;
+  z-index: 4;
+  justify-self: start;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.gantt-now::before {
+  content: "";
+  position: sticky;
+  top: 70px;
+  display: block;
+  width: 8px;
+  height: 8px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.gantt-stat-danger .tt-clock,
+.gantt-stat-danger .tt-stat-label {
+  color: var(--danger);
+}
+
+.tt-stat .tt-clock small {
+  margin-left: 2px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-sub);
+}
+
+.gantt-stat-danger .tt-clock small {
+  color: var(--danger);
+}
+
+/* ---------- 1日表示 ---------- */
+
+.gantt-allday {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.gantt-allday-label {
+  flex-shrink: 0;
+  padding-top: 5px;
+  width: 42px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.gantt-allday-list {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gantt-allday-chip {
+  --tlc-color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, 100%);
+  padding: 5px 10px;
+  border-left: 3px solid var(--tlc-color);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tlc-color) 22%, var(--surface));
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.gantt-allday-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
+}
+
+.gantt-allday-range {
+  flex-shrink: 0;
+  color: var(--text-sub);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gantt-allday-chip.done {
+  color: var(--text-faint);
+  background: color-mix(in srgb, var(--tlc-color) 10%, var(--surface));
+}
+
+.gantt-allday-chip.done .gantt-allday-title {
+  text-decoration: line-through;
+}
+
+.gantt-allday-chip.overdue {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+.gantt-allday-empty {
+  padding-top: 4px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.gantt-day-cal {
+  margin-top: 12px;
+}
+
+.gantt-day-cal .tlc-day-head:hover {
+  background: transparent;
+}
+
+.gantt-day-cal .tlc-day-head.is-today:hover {
+  background: var(--accent-soft);
+}
+
+.tlc-block.gantt-plan-fixed {
+  cursor: default;
+}
+
+.tlc-block.plan-done {
+  color: var(--text-faint);
+  background: color-mix(in srgb, var(--tlc-color) 10%, var(--surface));
+}
+
+.tlc-block.plan-done .tlc-block-title {
+  text-decoration: line-through;
+}
+
+.tlc-block.plan-overdue {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+.tlc-block.plan-overdue .gantt-icon {
+  color: var(--danger);
+}
+
+.tlc-block.plan-waiting .gantt-icon {
+  color: var(--review);
+}
+
+.tlc-block.plan-in-progress .gantt-icon {
+  color: var(--warning);
+}
+
+.tlc-block .gantt-icon {
+  margin-right: 4px;
+}
+
+.gantt-pop-task {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.gantt-pop-task b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gantt-pop-project {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.gantt-pop-note {
+  margin: -4px 0 0;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.tlc-popover .gantt-pop-allday {
+  margin-left: auto;
 }

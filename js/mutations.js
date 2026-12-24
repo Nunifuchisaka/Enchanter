@@ -336,6 +336,13 @@ function snapshotPlan(task) {
   };
 }
 
+// ガントで予定を変える。直前の1回はCtrl+Zで戻せるよう、変更前の値を控える(保存と再描画は呼び出し側)
+function changeTaskPlan(task, changes) {
+  lastGanttDragUndo = snapshotPlan(task);
+  lastEntryDragUndo = null;
+  Object.assign(task, changes);
+}
+
 function undoLastGanttDrag() {
   if (!lastGanttDragUndo) return false;
   const task = taskById(lastGanttDragUndo.taskId);
@@ -431,6 +438,7 @@ function buildHash() {
   } else if (ui.tab === 'timeline') {
     params.set('date', ui.timelineDate);
   } else if (ui.tab === 'gantt') {
+    params.set('view', ui.ganttView);
     params.set('date', ui.ganttDate);
     params.set('start', ui.ganttStart);
     params.set('days', ui.ganttDays);
@@ -489,7 +497,8 @@ function applyHash() {
   } else if (tab === 'gantt') {
     if (HASH_DATE_RE.test(date || '')) ui.ganttDate = date;
     if (HASH_DATE_RE.test(params.get('start') || '')) ui.ganttStart = params.get('start');
-    if ([7, 14, 28, 56].includes(Number(params.get('days')))) ui.ganttDays = Number(params.get('days'));
+    if (GANTT_PREF_VALUES.ganttDays.includes(Number(params.get('days')))) ui.ganttDays = Number(params.get('days'));
+    if (GANTT_PREF_VALUES.ganttView.includes(params.get('view'))) ui.ganttView = params.get('view');
   } else if (tab === 'report') {
     if (HASH_DATE_RE.test(params.get('from') || '')) ui.reportFrom = params.get('from');
     if (HASH_DATE_RE.test(params.get('to') || '')) ui.reportTo = params.get('to');
