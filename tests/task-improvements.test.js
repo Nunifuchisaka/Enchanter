@@ -573,7 +573,7 @@ test('gantt bars move, resize and get a plan by dragging, and Ctrl+Z undoes the 
 });
 
 test('gantt day view shows timed plans on the calendar, edits them and adds a plan from an empty slot', () => {
-  const { run, submit, listeners, click } = ganttClient();
+  const { run, submit, listeners, click, context } = ganttClient();
   run("ui.ganttView = 'day';");
   let html = run('renderGantt()');
   // 時刻つきの予定はカレンダーのブロック、時刻のない予定は終日の帯に出る
@@ -613,6 +613,16 @@ test('gantt day view shows timed plans on the calendar, edits them and adds a pl
   submit('gantt-add-plan', { task: '打ち合わせ', date: '2026-12-24', start: '15:00', end: '15:30' });
   assert.equal(run("data.tasks.filter((task) => task.title === '打ち合わせ').map((task) => [task.plannedStart, task.plannedEnd, task.plannedStartTime, task.plannedEndTime].join('|')).join()"), '2026-12-24|2026-12-24|15:00|15:30');
   assert.equal(run('ui.ganttDraft'), null);
+  // 終了時刻のない予定は、動かしても終了時刻を決めないまま開始だけが変わる
+  run("taskById('b').plannedStartTime = '20:00'; taskById('b').plannedEndTime = null;");
+  context.document.querySelectorAll = (selector) => (selector === '.tlc-col' ? [column] : []);
+  const openBlock = { classList: { add() {}, remove() {} }, style: {}, parentElement: column, querySelector: () => null };
+  const mover = { dataset: { actionPointer: 'tlc-move', id: 'b' }, closest: (selector) => (selector === '.tlc-col' ? column : openBlock),
+    setPointerCapture() {}, hasPointerCapture: () => false };
+  listeners.pointerdown(pointer(mover, 20 * 60 + 10));
+  listeners.pointermove({ pointerId: 1, clientX: 50, clientY: 21 * 60 + 40 });
+  listeners.pointerup({ pointerId: 1, clientX: 50, clientY: 21 * 60 + 40 });
+  assert.equal(run("taskById('b').plannedStartTime + '|' + String(taskById('b').plannedEndTime)"), '21:30|null');
   // 「終日にする」で時刻を外す
   click({ action: 'gantt-plan-allday', id: 'b' });
   assert.equal(run("String(taskById('b').plannedStartTime) + '|' + String(taskById('b').plannedEndTime)"), 'null|null');
