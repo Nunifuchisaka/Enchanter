@@ -8,10 +8,51 @@
 // 永続化されるデータ(data/enchanter-data.json と同じ形)
 let data = { clients: [], categories: [], projects: [], tasks: [], entries: [], filters: [], todoLayout: null };
 
+/* ----- タイムラインの表示設定 ----- */
+
+const TIMELINE_PREFS_KEY = 'enchanter.timeline';
+const TIMELINE_PREF_VALUES = {
+  timelineView: ['list', 'calendar'],
+  timelineSpan: ['week', 'day'],
+  timelineZoom: [1, 0, 2],
+  timelineMode: ['timer', 'manual'],
+};
+
+// 記憶した表示設定を読む。未設定・不正な値は各項目の先頭(既定)にする
+function loadTimelinePrefs() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(TIMELINE_PREFS_KEY) || '{}') || {};
+  } catch {
+    // 読めなくても(プライベートモードなど)既定の表示で動く
+  }
+  const prefs = {};
+  for (const [key, values] of Object.entries(TIMELINE_PREF_VALUES)) {
+    prefs[key] = values.includes(saved[key]) ? saved[key] : values[0];
+  }
+  return prefs;
+}
+
+function saveTimelinePrefs() {
+  const prefs = {};
+  for (const key of Object.keys(TIMELINE_PREF_VALUES)) prefs[key] = ui[key];
+  try {
+    localStorage.setItem(TIMELINE_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // 記憶できなくても表示の切り替え自体はそのまま動く
+  }
+}
+
 // 表示状態。永続化しない。タブごとの日付・絞り込みはURLハッシュと相互に反映する
 const ui = {
   tab: 'todo',
   timelineDate: todayStr(),
+  // タイムラインの表示設定(list | calendar、day | week、拡大段階、timer | manual)。ブラウザに記憶する(loadTimelinePrefs)
+  ...loadTimelinePrefs(),
+  // カレンダーの空き時間をドラッグ・クリックして作った、保存前の作業記録 { start, end }
+  timelineDraft: null,
+  // リスト表示で開いている「同じタスクのまとまり」のキー("日付|タスクid")
+  timelineExpanded: [],
   ganttStart: toDateStr(startOfWeek(new Date())),
   ganttDays: 28,
   ganttDate: todayStr(),
@@ -49,8 +90,11 @@ const ui = {
 let kanbanDrag = null;
 let ganttDrag = null;
 let todoGroupDrag = null;
+let timelineDrag = null;
 // 直前のガントのドラッグ移動。Ctrl+Zで元に戻すために使う
 let lastGanttDragUndo = null;
+// 直前のタイムライン(カレンダー)のドラッグ。同じくCtrl+Zで元に戻す
+let lastEntryDragUndo = null;
 // 削除の取り消し履歴(ページを開いている間のみ、最大20件)
 const deletionHistory = [];
 // ゴミ箱を1回押して「もう一度押すと削除」の状態になっているタスクのid。一定時間で解除する
@@ -77,6 +121,7 @@ let pendingFocusState = null;
 function clearEditing() {
   ui.editingTask = null;
   ui.editingEntry = null;
+  ui.timelineDraft = null;
   ui.editingClient = null;
   ui.editingProject = null;
   ui.editingCategory = null;
@@ -171,6 +216,7 @@ async function reloadAfterExternalChange() {
   data = await loadFromServer();
   deletionHistory.length = 0;
   lastGanttDragUndo = null;
+  lastEntryDragUndo = null;
   renderAll();
 }
 
@@ -182,7 +228,7 @@ function isUserBusy() {
   );
   return Boolean(
     ui.editingTask || ui.editingEntry || ui.editingClient || ui.editingProject || ui.editingCategory ||
-    kanbanDrag || ganttDrag || todoGroupDrag || typing
+    ui.timelineDraft || kanbanDrag || ganttDrag || todoGroupDrag || timelineDrag || typing
   );
 }
 

@@ -50,6 +50,8 @@ function renderAll() {
       .map((detail) => [detail.dataset.detailsKey, detail.open])
   );
 
+  rememberTimelineScroll(previousView);
+
   renderRunningBox();
   document.querySelectorAll('.tab-btn').forEach((button) => {
     const active = button.dataset.tab === ui.tab;
@@ -58,10 +60,12 @@ function renderAll() {
     else button.removeAttribute('aria-current');
   });
   const view = document.getElementById('view');
-  view.classList.toggle('view-wide', ui.tab === 'todo' || ui.tab === 'gantt' || ui.tab === 'kanban');
+  const wideTimeline = ui.tab === 'timeline' && ui.timelineView === 'calendar';
+  view.classList.toggle('view-wide', ui.tab === 'todo' || ui.tab === 'gantt' || ui.tab === 'kanban' || wideTimeline);
   view.classList.toggle('view-kanban', ui.tab === 'kanban');
   const renderTab = TAB_RENDERERS[ui.tab] || renderManage;
   view.innerHTML = renderTab();
+  if (ui.tab === 'timeline') afterRenderTimeline(view);
 
   view.querySelectorAll('details[data-details-key]').forEach((detail) => {
     if (detailStates.has(detail.dataset.detailsKey)) {

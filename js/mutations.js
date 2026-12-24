@@ -353,6 +353,62 @@ function undoLastGanttDrag() {
   return true;
 }
 
+/* ----- タイムライン(作業記録の追加・時刻変更) ----- */
+
+// タイムラインの入力欄に一覧にない名前が入力されたときに作るタスク(プロジェクトなし・未着手)
+function createQuickTask(title) {
+  const task = {
+    id: uid(),
+    title,
+    projectId: null,
+    categoryId: null,
+    status: 'todo',
+    createdAt: Date.now(),
+    completedAt: null,
+    repeat: null,
+    estimateMinutes: null,
+    importance: 0,
+    weight: 0,
+    note: null,
+    tags: [],
+    links: [],
+    subtasks: [],
+    plannedStart: null,
+    plannedEnd: null,
+    plannedStartTime: null,
+    plannedEndTime: null,
+  };
+  data.tasks.push(task);
+  return task;
+}
+
+// カレンダーのドラッグで作業記録の時刻を変える(直前の1回はCtrl+Zで戻せる)。変わらなければfalse
+function setEntryTimes(entry, start, end) {
+  if (entry.start === start && entry.end === end) return false;
+  lastEntryDragUndo = { entryId: entry.id, start: entry.start, end: entry.end };
+  lastGanttDragUndo = null;
+  entry.start = start;
+  entry.end = end;
+  save();
+  if (end !== null) syncEntryToGoogle(entry);
+  return true;
+}
+
+function undoLastEntryDrag() {
+  if (!lastEntryDragUndo) return false;
+  const undo = lastEntryDragUndo;
+  lastEntryDragUndo = null;
+  const entry = entryById(undo.entryId);
+  // 計測中だった記録が止められた後などは、状態が食い違うので戻さない
+  if (!entry || (entry.end === null) !== (undo.end === null)) return false;
+  entry.start = undo.start;
+  entry.end = undo.end;
+  save();
+  if (entry.end !== null) syncEntryToGoogle(entry);
+  renderAll();
+  return true;
+}
+
 /* ----- URLハッシュ(タブ状態の保存/復元) ----- */
 
 const HASH_TABS = ['todo', 'kanban', 'timeline', 'gantt', 'report', 'manage'];

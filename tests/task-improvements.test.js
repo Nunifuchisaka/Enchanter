@@ -1777,3 +1777,257 @@ test('merge import does not upload images only referenced from the trash', async
   assert.equal(run('uploads'), 1);
   assert.equal(run('parsed.trash[0].tasks[0].images[0].file'), B);
 });
+
+/* ----- タイムライン(計測バー・リスト・カレンダー) ----- */
+
+// 2026-12-23(水)を表示した状態のクライアント。at(日, 時)でその日の時刻(ms)を作れる
+function timelineClient() {
+  const harness = client();
+  harness.run(`var at = (day, hour) => fromDateStr(day).getTime() + Math.round(hour * 3600000);
+    var alerts = []; alert = (message) => { alerts.push(message); };
+    data.projects = [{id:'p', name:'Web', color:'#4f7cf7', clientId:null}];
+    data.tasks = [
+      {id:'a', title:'デザイン', status:'in_progress', projectId:'p', createdAt:1},
+      {id:'b', title:'メール <b>返信</b>', status:'todo', createdAt:2},
+      {id:'c', title:'終わった件', status:'done', createdAt:3}
+    ];
+    data.entries = [];
+    ui.tab = 'timeline'; ui.timelineDate = '2026-12-23'; ui.timelineView = 'list';`);
+  harness.submit = (actionSubmit, values, id) => {
+    const form = { dataset: { actionSubmit, id }, values, getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) };
+    harness.listeners.submit({ target: { closest: () => form }, preventDefault() {} });
+  };
+  harness.click = (dataset) => harness.listeners.click({ target: { closest: () => ({ dataset }) } });
+  return harness;
+}
+
+test('timeline list groups a task per day, splits overnight records and shows the week total', () => {
+  const { run } = timelineClient();
+  run(`data.entries = [
+    {id:'e1', taskId:'a', start: at('2026-12-23', 9), end: at('2026-12-23', 10)},
+    {id:'e2', taskId:'a', start: at('2026-12-23', 13), end: at('2026-12-23', 14.5)},
+    {id:'e3', taskId:'b', start: at('2026-12-22', 22.5), end: at('2026-12-23', 0.5)},
+    {id:'e4', taskId:'c', start: at('2026-12-15', 9), end: at('2026-12-15', 10)}
+  ];`);
+  const html = run('renderTimeline()');
+  // 12/23: デザイン2件は1行にまとまり(件数つき)、合計は 2:30:00 + 日をまたいだ分0:30:00
+  assert.ok(html.includes('data-action="tl-toggle-group" data-key="2026-12-23|a" aria-expanded="false"'));
+  assert.ok(!html.includes('data-action="edit-entry" data-id="e1"'));
+  assert.match(html, /12月23日\(水\)<\/span><\/h3>\s*<span class="tt-clock tt-day-total">3:00:00<\/span>/);
+  // 日をまたぐ記録は両方の日に出て、もう一方の日の時刻には日付が付く
+  assert.equal((html.match(/data-action="edit-entry" data-id="e3"/g) || []).length, 2);
+  assert.ok(html.includes('<span class="tt-other-day">12/22</span> 22:30 – 00:30'));
+  assert.ok(html.includes('22:30 – <span class="tt-other-day">12/23</span> 00:30'));
+  // 週の合計は表示中の週(12/21〜27)だけ。前の週の記録は出ない
+  assert.match(html, /の合計<\/span><span class="tt-clock">4:30:00<\/span>/);
+  assert.ok(!html.includes('data-id="e4"'));
+  // タスク名はエスケープされ、完了済みのタスクには計測ボタンを出さない
+  assert.ok(html.includes('メール &lt;b&gt;返信&lt;/b&gt;') && !html.includes('<b>返信</b>'));
+  assert.ok(html.includes('data-action="start-timer" data-id="a"'));
+  // まとまりを開くと1件ずつの行が出る
+  run("ui.timelineExpanded = ['2026-12-23|a'];");
+  const expanded = run('renderTimeline()');
+  assert.ok(expanded.includes('data-action="edit-entry" data-id="e1"') && expanded.includes('data-action="edit-entry" data-id="e2"'));
+  // 記録のない選択中の日も、追加できるように見出しだけ出す
+  run("ui.timelineDate = '2026-12-25'; ui.timelineExpanded = [];");
+  assert.ok(run('renderTimeline()').includes('この日の作業記録はまだありません'));
+});
+
+test('timeline shows running records with a stop button and live totals', () => {
+  const { run } = timelineClient();
+  run(`ui.timelineDate = todayStr();
+    data.entries = [
+      {id:'r1', taskId:'a', start: Date.now() - 600000, end: null},
+      {id:'r2', taskId:'b', start: Date.now() - 300000, end: null}
+    ];`);
+  const html = run('renderTimeline()');
+  assert.ok(html.includes('data-action="stop-timer" data-id="r1"') && html.includes('data-action="stop-timer" data-id="r2"'));
+  assert.ok(!html.includes('data-action="start-timer"'));
+  assert.ok(html.includes('– 計測中'));
+  // 2件が同時に進む合計には倍率が付く(毎秒の更新が (現在 - since) × 2 で進める)
+  assert.match(html, /data-live-since="\d+" data-live-scale="2">0:15:0\d</);
+  // カレンダーでは計測中のブロックに、伸ばすための開始時刻が付く
+  run("ui.timelineView = 'calendar';");
+  const calendar = run('renderTimeline()');
+  assert.match(calendar, /class="tlc-block running[^"]*" data-action="edit-entry" data-id="r1"\s+data-running-start="\d+"/);
+  assert.ok(calendar.includes('class="tlc-now"'));
+});
+
+test('timer bar starts an existing task by its label or creates a new task', () => {
+  const { run, submit } = timelineClient();
+  const bar = run('renderTimeline()');
+  assert.ok(bar.includes('data-action-submit="tl-start"'));
+  // 候補には未完了のタスクが「タイトル — プロジェクト」で出る。記録のない完了済みは出さない
+  assert.ok(bar.includes('<option value="デザイン — Web"></option>'));
+  assert.ok(!bar.includes('終わった件（完了）'));
+  submit('tl-start', { task: 'デザイン — Web' });
+  assert.equal(run("runningEntryForTask('a') !== null"), true);
+  assert.equal(run('data.tasks.length'), 3);
+  // 同じタスクは二重に計測しない
+  submit('tl-start', { task: 'デザイン' });
+  assert.equal(run('data.entries.length'), 1);
+  assert.equal(run('alerts.length'), 1);
+  // 一覧にない名前は新しいタスクを作って計測を始める
+  submit('tl-start', { task: '  新しい作業  ' });
+  assert.equal(run('data.tasks.length'), 4);
+  assert.equal(run("data.tasks[3].title + '|' + data.tasks[3].status + '|' + data.tasks[3].projectId"), '新しい作業|in_progress|null');
+  assert.equal(run("runningEntryForTask(data.tasks[3].id) !== null"), true);
+  // 完了済みのタスクは計測を始めない。空欄も何もしない
+  submit('tl-start', { task: '終わった件（完了）' });
+  submit('tl-start', { task: '   ' });
+  assert.equal(run('data.entries.length'), 2);
+  assert.equal(run('data.tasks.length'), 4);
+});
+
+test('manual add puts the record on the chosen day and rolls a reversed end to the next day', () => {
+  const { run, submit, click } = timelineClient();
+  click({ action: 'tl-mode', mode: 'manual' });
+  assert.ok(run('renderTimeline()').includes('data-action-submit="add-entry"'));
+  submit('add-entry', { task: 'デザイン — Web', date: '2026-12-20', start: '23:00', end: '01:30' });
+  assert.equal(run('data.entries.length'), 1);
+  assert.equal(run("data.entries[0].taskId"), 'a');
+  assert.equal(run("data.entries[0].start === at('2026-12-20', 23)"), true);
+  assert.equal(run("data.entries[0].end === at('2026-12-21', 1.5)"), true);
+  // 追加した日が見えるように表示を移し、開いていた下書きは閉じる
+  assert.equal(run('ui.timelineDate'), '2026-12-20');
+  // 日付を省くと表示中の日に入る(以前のフォームと同じ)。知らない名前は新しいタスクになる
+  submit('add-entry', { task: '打ち合わせ', start: '10:00', end: '11:00' });
+  assert.equal(run("data.entries[1].start === at('2026-12-20', 10)"), true);
+  assert.equal(run("taskById(data.entries[1].taskId).title"), '打ち合わせ');
+  // 不正な時刻は追加しない
+  submit('add-entry', { task: 'デザイン', date: '2026-12-20', start: '', end: '11:00' });
+  assert.equal(run('data.entries.length'), 2);
+});
+
+test('editing a record keeps seconds when untouched, moves the task and rejects a zero-length range', () => {
+  const { run, submit, click } = timelineClient();
+  run(`data.entries = [{id:'e1', taskId:'a', start: at('2026-12-23', 9) + 42000, end: at('2026-12-23', 10) + 7000}];
+    var synced = []; syncEntryToGoogle = (entry) => { synced.push(entry.id); };`);
+  click({ action: 'edit-entry', id: 'e1' });
+  const form = run('renderTimeline()');
+  assert.ok(form.includes('data-action-submit="save-entry" data-id="e1"'));
+  assert.ok(form.includes('name="startTime" step="60" value="09:00"') && form.includes('name="endTime" step="60" value="10:00"'));
+  assert.ok(form.includes('value="デザイン — Web"'));
+  // 時刻を変えずにタスクだけ付け替える: 秒は落とさない
+  submit('save-entry', { task: 'メール <b>返信</b>', date: '2026-12-23', startTime: '09:00', endTime: '10:00' }, 'e1');
+  assert.equal(run("data.entries[0].taskId"), 'b');
+  assert.equal(run("data.entries[0].start === at('2026-12-23', 9) + 42000 && data.entries[0].end === at('2026-12-23', 10) + 7000"), true);
+  assert.equal(run('ui.editingEntry'), null);
+  assert.deepEqual(JSON.parse(run('JSON.stringify(synced)')), ['e1']);
+  // 終了だけ変える。開始より前の時刻は翌日になる
+  submit('save-entry', { task: '', date: '2026-12-23', startTime: '09:00', endTime: '08:30' }, 'e1');
+  assert.equal(run("data.entries[0].end === at('2026-12-24', 8.5)"), true);
+  assert.equal(run("data.entries[0].taskId"), 'b');
+  // 24時間以上の記録は日時の入力欄になり、日時で保存できる
+  run("data.entries.push({id:'long', taskId:'a', start: at('2026-12-21', 9), end: at('2026-12-23', 9)}); ui.editingEntry = 'long';");
+  assert.ok(run('renderTimeline()').includes('type="datetime-local" name="end"'));
+  submit('save-entry', { task: '', start: '2026-12-21T09:00', end: '2026-12-22T18:00' }, 'long');
+  assert.equal(run("entryById('long').end === at('2026-12-22', 18)"), true);
+  run("data.entries.pop();");
+  // 開始と同じ分の終了・知らないタスク名は保存しない
+  submit('save-entry', { task: '', date: '2026-12-23', startTime: '09:00', endTime: '09:00' }, 'e1');
+  submit('save-entry', { task: '存在しないタスク', date: '2026-12-23', startTime: '09:00', endTime: '12:00' }, 'e1');
+  assert.equal(run("data.entries[0].end === at('2026-12-24', 8.5)"), true);
+  assert.equal(run('alerts.length'), 2);
+  // 計測中の記録は開始だけ変えられ、未来にはできない
+  run("data.entries = [{id:'r', taskId:'a', start: Date.now() - 3600000, end: null}];");
+  submit('save-entry', { task: '', date: '2099-01-01', startTime: '09:00' }, 'r');
+  assert.equal(run('data.entries[0].start < Date.now()'), true);
+  submit('save-entry', { task: '', date: '2020-01-01', startTime: '09:00' }, 'r');
+  assert.equal(run("data.entries[0].start === at('2020-01-01', 9) && data.entries[0].end === null"), true);
+});
+
+test('calendar lays overlapping records side by side and keeps separate clusters full width', () => {
+  const { run } = timelineClient();
+  const lanes = JSON.parse(run(`JSON.stringify(layoutCalendarItems([
+    {id:'x', clipStart: 0, clipEnd: 100},
+    {id:'y', clipStart: 50, clipEnd: 150},
+    {id:'z', clipStart: 120, clipEnd: 200},
+    {id:'w', clipStart: 300, clipEnd: 301}
+  ], 20).map((item) => [item.id, item.lane, item.laneCount]))`));
+  assert.deepEqual(lanes, [['x', 0, 2], ['y', 1, 2], ['z', 0, 2], ['w', 0, 1]]);
+  run(`ui.timelineView = 'calendar';
+    data.entries = [
+      {id:'e1', taskId:'a', start: at('2026-12-23', 9), end: at('2026-12-23', 11)},
+      {id:'e2', taskId:'b', start: at('2026-12-23', 10), end: at('2026-12-23', 10.5)},
+      {id:'e3', taskId:'a', start: at('2026-12-22', 23), end: at('2026-12-23', 1)}
+    ];`);
+  const html = run('renderTimeline()');
+  assert.equal((html.match(/class="tlc-col/g) || []).length, 7);
+  assert.match(html, /data-id="e1"\s+data-action-pointer="tlc-move"\s+style="top:37\.500%;height:8\.333%;left:calc\(0\.000% \+ 1px\);width:calc\(50\.000% - 3px\)/);
+  assert.match(html, /data-id="e2"\s+data-action-pointer="tlc-move"\s+style="top:41\.667%;height:2\.083%;left:calc\(50\.000% \+ 1px\)/);
+  // 日をまたぐ記録は、始まる日には開始のつまみ、終わる日には終了のつまみだけが付く
+  assert.equal((html.match(/data-action-pointer="tlc-resize-start" data-id="e3"/g) || []).length, 1);
+  assert.equal((html.match(/data-action-pointer="tlc-resize-end" data-id="e3"/g) || []).length, 1);
+  // 1日表示は列が1つ。編集パネルは記録が見えている最初の列に1つだけ出す
+  run("ui.editingEntry = 'e3';");
+  assert.equal((run('renderTimeline()').match(/class="tlc-popover /g) || []).length, 1);
+  run("ui.editingEntry = null; ui.timelineSpan = 'day';");
+  assert.equal((run('renderTimeline()').match(/class="tlc-col/g) || []).length, 1);
+});
+
+test('calendar pointer drags create a draft and resize a record, and Ctrl+Z undoes the resize', () => {
+  const { run, submit, listeners } = timelineClient();
+  run(`ui.timelineView = 'calendar';
+    data.entries = [{id:'e1', taskId:'a', start: at('2026-12-23', 9), end: at('2026-12-23', 10)}];
+    var synced = []; syncEntryToGoogle = (entry) => { synced.push(entry.id); };`);
+  // 列の高さ1440px = 1分1px
+  const column = { dataset: { day: '2026-12-23' }, getBoundingClientRect: () => ({ top: 0, height: 1440, left: 0, right: 100 }), appendChild() {} };
+  const pointer = (element, target) => ({
+    target: { closest: (selector) => (selector === '[data-action-pointer]' ? element : target || null) },
+    button: 0, pointerId: 1, clientX: 50, clientY: 0, preventDefault() {},
+  });
+  // 空き時間をクリックしただけ(14:10付近): 15分刻みにそろえた30分の下書きができる
+  const empty = { dataset: { actionPointer: 'tlc-create' }, closest: () => column, setPointerCapture() {}, hasPointerCapture: () => false };
+  listeners.pointerdown({ ...pointer(empty), clientY: 14 * 60 + 10 });
+  listeners.pointerup({ pointerId: 1, clientX: 50, clientY: 14 * 60 + 10 });
+  assert.equal(run("ui.timelineDraft.start === at('2026-12-23', 14) && ui.timelineDraft.end === at('2026-12-23', 14.5)"), true);
+  const draft = run('renderTimeline()');
+  assert.ok(draft.includes('class="tlc-block tlc-draft"'));
+  assert.ok(draft.includes('name="start" step="60" value="14:00"') && draft.includes('name="end" step="60" value="14:30"'));
+  submit('add-entry', { task: 'デザイン — Web', date: '2026-12-23', start: '14:00', end: '14:30' });
+  assert.equal(run('ui.timelineDraft'), null);
+  assert.equal(run('data.entries.length'), 2);
+  // 下端のつまみを10:00から10:47へ: 5分刻みで10:45になり、カレンダーへ同期される
+  const block = { classList: { add() {}, remove() {} }, style: {}, parentElement: column, querySelector: () => null };
+  const handle = { dataset: { actionPointer: 'tlc-resize-end', id: 'e1' }, closest: (selector) => (selector === '.tlc-col' ? column : block),
+    setPointerCapture() {}, hasPointerCapture: () => false };
+  run('synced = [];');
+  listeners.pointerdown({ ...pointer(handle), clientY: 600 });
+  listeners.pointermove({ pointerId: 1, clientX: 50, clientY: 647 });
+  assert.ok(Math.abs(parseFloat(block.style.height) - (105 / 1440) * 100) < 1e-9);
+  listeners.pointerup({ pointerId: 1, clientX: 50, clientY: 647 });
+  assert.equal(run("entryById('e1').end === at('2026-12-23', 10.75)"), true);
+  assert.deepEqual(JSON.parse(run('JSON.stringify(synced)')), ['e1']);
+  // ドラッグ直後のクリックでは編集を開かない
+  listeners.click({ target: { closest: () => ({ dataset: { action: 'edit-entry', id: 'e1' } }) } });
+  assert.equal(run('ui.editingEntry'), null);
+  // Ctrl+Zで元の時刻へ戻る
+  let prevented = false;
+  listeners.keydown({ key: 'z', ctrlKey: true, target: { matches: () => false }, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(run("entryById('e1').end === at('2026-12-23', 10)"), true);
+});
+
+test('timeline view switches are validated and week navigation moves by the shown span', () => {
+  const { run, click } = timelineClient();
+  click({ action: 'tl-view', value: 'calendar' });
+  assert.equal(run('ui.timelineView'), 'calendar');
+  click({ action: 'tl-view', value: '"><script>' });
+  assert.equal(run('ui.timelineView'), 'calendar');
+  click({ action: 'tl-zoom', delta: '1' });
+  click({ action: 'tl-zoom', delta: '1' });
+  assert.equal(run('ui.timelineZoom'), 2);
+  // 週表示は7日ずつ、1日表示は1日ずつ動く
+  assert.ok(run('renderTimeline()').includes('data-action="tl-shift" data-days="-7"'));
+  click({ action: 'tl-shift', days: '-7' });
+  assert.equal(run('ui.timelineDate'), '2026-12-16');
+  click({ action: 'tl-open-day', day: '2026-12-18' });
+  assert.equal(run("ui.timelineDate + '|' + ui.timelineSpan"), '2026-12-18|day');
+  assert.ok(run('renderTimeline()').includes('data-action="tl-shift" data-days="1"'));
+  // 日の見出しの「＋」は、その日を選んで手入力に切り替える
+  click({ action: 'tl-view', value: 'list' });
+  click({ action: 'tl-add-on', day: '2026-12-15' });
+  assert.equal(run("ui.timelineDate + '|' + ui.timelineMode"), '2026-12-15|manual');
+  assert.ok(run('renderTimeline()').includes('name="date" value="2026-12-15"'));
+});
